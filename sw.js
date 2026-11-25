@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "phrase-context-v15";
+const CACHE_NAME = "phrase-context-v16";
 const APP_SHELL = [
   "./",
   "./index.html",

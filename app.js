@@ -64,6 +64,7 @@
   let exampleState = null;
   let audioState = { ids: [], index: 0, playing: false };
   let activeAudio = null;
+  let speechAudio = null;
   let audioProbe = null;
   let mediaPlaybackUnlocked = false;
   let speechFallbackTimer = null;
@@ -1392,25 +1393,43 @@
   function playAudioCurrent() {
     if (!audioState.ids.length) return;
     audioState.playing = true;
-    const card = cardMap.get(audioState.ids[audioState.index]);
     renderAudio();
-    speak(card.phrase, () => {
-      speak(card.sentence, () => {
-        audioState.playing = false;
-        renderAudio();
-      });
-    });
+    playNextAudioItem();
   }
 
-  function speak(text, onEnd) {
+  function playNextAudioItem() {
+    if (!audioState.playing || !audioState.ids.length) return;
+    const card = cardMap.get(audioState.ids[audioState.index]);
+    const stopOnFailure = () => {
+      audioState.playing = false;
+      renderAudio();
+    };
+    speak(card.phrase, () => {
+      if (!audioState.playing) return;
+      speak(card.sentence, () => {
+        if (!audioState.playing) return;
+        audioState.index = (audioState.index + 1) % audioState.ids.length;
+        renderAudio();
+        setTimeout(() => {
+          if (audioState.playing) playNextAudioItem();
+        }, 320);
+      }, stopOnFailure);
+    }, stopOnFailure);
+  }
+
+  function speak(text, onEnd, onError) {
     stopSpeaking();
-    const fallback = () => speakWithOnlineAudio(text, onEnd);
+    const fallback = () => speakWithOnlineAudio(text, onEnd, onError);
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
       fallback();
       return;
     }
 
     const voices = window.speechSynthesis.getVoices();
+    if (!voices.length) {
+      fallback();
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "en-US";
     utterance.rate = 0.86;
@@ -1444,11 +1463,26 @@
     window.speechSynthesis.speak(utterance);
   }
 
-  function speakWithOnlineAudio(text, onEnd) {
+  function getSpeechAudio() {
+    if (!speechAudio) {
+      speechAudio = document.createElement("audio");
+      speechAudio.preload = "auto";
+      speechAudio.playsInline = true;
+      speechAudio.setAttribute("playsinline", "");
+      speechAudio.setAttribute("aria-hidden", "true");
+      speechAudio.style.display = "none";
+      document.body.appendChild(speechAudio);
+    }
+    return speechAudio;
+  }
+
+  function speakWithOnlineAudio(text, onEnd, onError) {
     try {
-      activeAudio = new Audio(`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`);
-      activeAudio.preload = "auto";
-      activeAudio.playsInline = true;
+      const audio = getSpeechAudio();
+      audio.pause();
+      audio.onended = null;
+      audio.onerror = null;
+      activeAudio = audio;
       activeAudio.onended = () => {
         activeAudio = null;
         onEnd?.();
@@ -1456,20 +1490,25 @@
       activeAudio.onerror = () => {
         activeAudio = null;
         showToast("语音加载失败，请检查网络后重试");
-        onEnd?.();
+        if (onError) onError();
+        else onEnd?.();
       };
+      activeAudio.src = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`;
+      activeAudio.load();
       const playRequest = activeAudio.play();
       if (playRequest?.catch) {
         playRequest.catch(() => {
           activeAudio = null;
           mediaPlaybackUnlocked = false;
           showToast("语音被浏览器拦截。请允许本站播放声音，再到设置中点“测试发音”");
-          onEnd?.();
+          if (onError) onError();
+          else onEnd?.();
         });
       }
     } catch (_) {
       showToast("当前浏览器无法播放语音");
-      onEnd?.();
+      if (onError) onError();
+      else onEnd?.();
     }
   }
 
