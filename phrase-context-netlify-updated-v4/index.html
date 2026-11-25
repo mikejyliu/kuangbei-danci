@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1c2633">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="狂背单词">
+  <meta name="description" content="每日五条短语，三阶段语境学习、拼写巩固与遗忘曲线复习。">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./app.css">
+  <title>狂背单词</title>
+</head>
+<body>
+  <main class="app-shell">
+    <section class="screen home-screen" id="home-screen">
+      <div class="home-wallpaper" id="home-wallpaper" aria-hidden="true"></div>
+      <div class="home-content">
+        <header class="floating-header">
+          <button class="avatar-button" id="avatar-button" type="button" aria-label="打开设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+            </svg>
+          </button>
+          <button class="glass-icon-button" id="change-scene" type="button" aria-label="换一张风景">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 7v5h-5M4 17v-5h5"/>
+              <path d="M6.1 8.5A7 7 0 0 1 19 9M17.9 15.5A7 7 0 0 1 5 15"/>
+            </svg>
+          </button>
+        </header>
+
+        <section class="featured-word-wrap">
+          <button class="featured-word" id="featured-word" type="button" aria-label="Alpine，高山的。点击朗读。">
+            <span id="featured-phrase">Alpine</span>
+          </button>
+        </section>
+
+        <section class="home-entries" aria-label="学习入口">
+          <button class="home-entry learn-entry" id="learn-button" type="button">
+            <strong>Learn</strong>
+            <span id="learn-meta">今日新学 5 条</span>
+            <i class="entry-status" id="learn-status">●</i>
+          </button>
+          <button class="home-entry review-entry" id="review-button" type="button">
+            <strong>Review</strong>
+            <span id="review-meta">0 条待复习</span>
+            <i class="entry-status" id="review-status">●</i>
+          </button>
+        </section>
+
+        <nav class="bottom-nav" aria-label="主导航">
+          <button type="button" data-nav="library">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h5a3 3 0 0 1 3 3v11a3 3 0 0 0-3-3H4V5Z"/><path d="M20 5h-5a3 3 0 0 0-3 3v11a3 3 0 0 1 3-3h5V5Z"/></svg>
+            <span>短语库</span>
+          </button>
+          <button type="button" data-nav="content">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 9h8M8 13h5"/></svg>
+            <span>我的内容</span>
+          </button>
+          <button type="button" data-nav="progress">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+            <span>学习进度</span>
+          </button>
+        </nav>
+      </div>
+    </section>
+
+    <section class="screen panel-screen is-hidden" id="content-screen">
+      <header class="page-header">
+        <button class="round-icon-button" type="button" data-back="previous" aria-label="返回上一页">
+          <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+        </button>
+        <h1>我的内容</h1>
+        <button class="round-icon-button" type="button" id="content-help" aria-label="学习提示">
+          <svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M8.5 14.5A6 6 0 1 1 15.5 14.5c-1 .8-1.5 1.4-1.5 2.5h-4c0-1.1-.5-1.7-1.5-2.5Z"/></svg>
+        </button>
+      </header>
+
+      <section class="feature-strip" aria-label="随身练习">
+        <article class="feature-slide audio-slide">
+          <div class="feature-title">
+            <span class="feature-icon">♪</span>
+            <h2>随身听</h2>
+          </div>
+          <div class="feature-actions">
+            <button type="button" id="audio-review"><span>回顾</span><small id="audio-review-count">5 条</small></button>
+            <button type="button" id="audio-preview"><span>预习</span><small>短语与例句</small></button>
+          </div>
+        </article>
+        <article class="feature-slide dictation-slide">
+          <div class="feature-title">
+            <span class="feature-icon">✎</span>
+            <h2>听写</h2>
+          </div>
+          <div class="feature-actions">
+            <button type="button" id="dictation-start"><span>随堂测</span><small id="dictation-count">5 条</small></button>
+          </div>
+        </article>
+      </section>
+
+      <section class="menu-group">
+        <button class="menu-row" type="button" data-library-mode="current">
+          <span class="menu-icon green">▤</span><strong>在学短语书</strong><small id="current-deck-count">54 条</small>
+        </button>
+      </section>
+
+      <section class="menu-group">
+        <button class="menu-row" type="button" data-library-mode="recent">
+          <span class="menu-icon amber">▦</span><strong>近日已学</strong><small id="recent-count">今天 0 条</small>
+        </button>
+        <button class="menu-row" type="button" data-library-mode="learned">
+          <span class="menu-icon amber">✓</span><strong>全部已学</strong><small id="learned-count">0 条</small>
+        </button>
+      </section>
+
+      <section class="menu-group">
+        <button class="menu-row" type="button" data-subpage="notebook">
+          <span class="menu-icon blue">▥</span><strong>短语本</strong><small>1 本</small>
+        </button>
+        <button class="menu-row" type="button" data-subpage="sentences">
+          <span class="menu-icon blue">◫</span><strong>句库</strong><small>54 句</small>
+        </button>
+        <button class="menu-row" type="button" data-subpage="notes">
+          <span class="menu-icon blue">✎</span><strong>笔记</strong><small id="notes-count">0 条</small>
+        </button>
+      </section>
+    </section>
+
+    <section class="screen panel-screen is-hidden" id="library-screen">
+      <header class="page-header library-header">
+        <button class="round-icon-button" type="button" data-back="previous" aria-label="返回">
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <h1 id="library-title">notes</h1>
+        <div class="header-actions">
+          <button class="plain-icon-button" type="button" id="library-search-toggle" aria-label="搜索">
+            <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg>
+          </button>
+          <button class="plain-icon-button" type="button" id="library-more" aria-label="更多">•••</button>
+        </div>
+      </header>
+      <div class="search-bar is-hidden" id="library-search-bar">
+        <input id="library-search" type="search" placeholder="搜索短语或释义" autocomplete="off">
+      </div>
+      <div class="filter-tabs" id="library-filters">
+        <button type="button" data-filter="all" class="active">全部</button>
+        <button type="button" data-filter="new">未学习</button>
+        <button type="button" data-filter="reviewing">复习中</button>
+        <button type="button" data-filter="learned">复习完成</button>
+        <button type="button" data-filter="mastered">已标熟</button>
+      </div>
+      <div class="library-summary">
+        <span><b id="library-count">0</b> 条短语</span>
+        <button class="library-add-button" type="button" id="library-add"><span aria-hidden="true">＋</span>添加短语</button>
+      </div>
+      <div class="phrase-list" id="phrase-list"></div>
+      <div class="library-toolbar">
+        <button type="button" data-tool="immerse"><span>▣</span>沉浸</button>
+        <button type="button" data-tool="audio"><span>♫</span>听音</button>
+        <button type="button" data-tool="dictation"><span>✎</span>听写</button>
+        <button type="button" data-tool="spell"><span>abc</span>随手拼</button>
+        <button type="button" data-tool="export"><span>⇩</span>导出</button>
+      </div>
+    </section>
+
+    <section class="screen panel-screen is-hidden" id="progress-screen">
+      <header class="page-header progress-header">
+        <button class="round-icon-button" type="button" data-back="previous" aria-label="返回上一页">
+          <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+        </button>
+        <div class="segmented">
+          <button type="button" class="active" data-progress-tab="learning">我的学习</button>
+          <button type="button" data-progress-tab="preferences">学习偏好</button>
+        </div>
+        <button class="round-icon-button" type="button" id="progress-settings" aria-label="设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
+      </header>
+
+      <div id="progress-learning">
+        <div class="section-heading"><h2>计划</h2><button class="pill-button" type="button" id="change-plan">查看词库</button></div>
+        <section class="plan-card">
+          <div class="plan-book">
+            <span>CONTEXT</span>
+            <small>短语</small>
+            <i></i>
+          </div>
+          <div class="plan-main">
+            <div class="plan-title-row">
+              <div><strong>我的自建短语本</strong><span>notes</span></div>
+              <button class="more-button" type="button">⋮</button>
+            </div>
+            <div class="plan-progress-copy"><span>已学习 <b id="plan-learned">0/54</b></span><span id="plan-remaining">剩余 11 天</span></div>
+            <div class="thick-progress"><span id="plan-progress-fill"></span></div>
+          </div>
+          <div class="plan-footer"><span>每日新学 <b id="plan-daily-count">5</b> 条短语</span><button type="button" id="plan-adjust">调整</button></div>
+        </section>
+
+        <div class="section-heading"><h2>统计</h2><button class="pill-button muted" type="button" id="share-progress">晒成绩</button></div>
+        <section class="stats-card">
+          <div class="stats-title"><strong>概览</strong><span>›</span></div>
+          <div class="stats-grid four">
+            <div><span class="metric-icon orange">≡</span><small>今日学习&amp;复习</small><strong id="today-total">0<em>条</em></strong></div>
+            <div><span class="metric-icon coral">↘</span><small>累计学习</small><strong id="all-total">0<em>条</em></strong></div>
+            <div><span class="metric-icon yellow">◴</span><small>今日时长</small><strong id="today-minutes">0<em>分钟</em></strong></div>
+            <div><span class="metric-icon red">◷</span><small>累计时长</small><strong id="all-minutes">0<em>分钟</em></strong></div>
+          </div>
+        </section>
+
+        <section class="calendar-card">
+          <div class="calendar-heading"><h3>签到日历</h3><span id="streak-copy">连续签到 0 天 ›</span></div>
+          <div class="calendar-week" id="calendar-week"></div>
+        </section>
+
+        <section class="history-card">
+          <div class="history-heading"><div><h3>最近学习</h3><span>保存最近 30 次学习记录</span></div><b>本机记录</b></div>
+          <div class="recent-history" id="recent-history"></div>
+        </section>
+      </div>
+
+      <div id="progress-preferences" class="is-hidden">
+        <section class="preference-card">
+          <h2>学习偏好</h2>
+          <label><span><strong>自动朗读</strong><small>显示详情页时朗读英文</small></span><input type="checkbox" id="pref-autospeak"></label>
+          <label><span><strong>拼写忽略大小写</strong><small>推荐保持开启</small></span><input type="checkbox" id="pref-ignorecase" checked></label>
+          <label class="daily-new-setting"><span><strong>每日新短语</strong><small>可设置 1–50 条，从下一批学习开始生效</small></span><input type="number" id="pref-daily-new" min="1" max="50" step="1" inputmode="numeric" value="5"></label>
+        </section>
+      </div>
+    </section>
+
+    <section class="screen session-screen is-hidden" id="quiz-screen">
+      <header class="session-header">
+        <button class="plain-icon-button light" type="button" id="quiz-back" aria-label="退出学习">
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <span class="session-count" id="quiz-count">0/5</span>
+        <div class="session-tools">
+          <button type="button" aria-label="撤销" disabled>↶</button>
+          <button type="button" aria-label="收藏" data-action="favorite">☆</button>
+          <button type="button" id="quiz-spell-toggle" aria-label="拼写模式">abc</button>
+          <button type="button" aria-label="发音" data-action="speak">声</button>
+          <button type="button" aria-label="更多">•••</button>
+        </div>
+      </header>
+      <div class="session-body" id="quiz-body"></div>
+    </section>
+
+    <section class="screen detail-screen is-hidden" id="detail-screen">
+      <header class="session-header detail-header">
+        <button class="plain-icon-button light" type="button" id="detail-back" aria-label="返回">
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <span class="session-count" id="detail-count">0/5</span>
+        <div class="session-tools">
+          <button type="button" id="detail-speak" aria-label="朗读">▷</button>
+          <button type="button" id="detail-favorite" aria-label="收藏">☆</button>
+          <button type="button" aria-label="拼写">abc</button>
+          <button type="button" aria-label="更多">•••</button>
+        </div>
+      </header>
+      <article class="detail-content" id="detail-content"></article>
+      <div class="fixed-bottom-action">
+        <button type="button" id="next-from-detail">下一词</button>
+      </div>
+    </section>
+
+    <section class="screen spelling-screen is-hidden" id="spelling-screen">
+      <header class="spelling-header">
+        <span id="spelling-progress">1/5</span>
+        <div class="spelling-dots" id="spelling-dots"></div>
+        <button class="plain-icon-button light" type="button" id="spelling-close" aria-label="退出">×</button>
+      </header>
+      <div class="spelling-stage">
+        <p class="spelling-mode-label" id="spelling-round-label">第一轮 · 一次性拼写</p>
+        <div class="spelling-input-wrap">
+          <input id="spelling-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="输入英文短语">
+          <span class="input-caret" aria-hidden="true"></span>
+        </div>
+        <p class="spelling-meaning" id="spelling-meaning"></p>
+        <div class="spelling-feedback is-hidden" id="spelling-feedback">
+          <p class="mistake-pattern" id="mistake-pattern"></p>
+          <p class="correct-phrase" id="correct-phrase"></p>
+        </div>
+      </div>
+      <div class="spelling-actions">
+        <button class="spelling-tool spelling-clear" type="button" id="spelling-clear" aria-label="清空输入">×</button>
+        <button class="spelling-tool spelling-hint" type="button" id="spelling-hint" aria-label="听发音提示">
+          <span aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 9v6h4l5 4V5L9 9H5Z"/><path d="M17 9.5a4 4 0 0 1 0 5"/></svg>
+          </span><small>听发音</small>
+        </button>
+        <button class="spelling-tool spelling-submit" type="button" id="spelling-submit" aria-label="确认拼写">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7.8"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="screen summary-screen is-hidden" id="summary-screen">
+      <div class="summary-mark">
+        <svg viewBox="0 0 80 80"><path d="m19 42 14 14 29-34"/></svg>
+      </div>
+      <p class="eyebrow">SESSION COMPLETE</p>
+      <h1 id="summary-title">今日新学完成</h1>
+      <p class="summary-copy" id="summary-copy">5 条短语已经通过三阶段与拼写验证。</p>
+      <div class="summary-stats">
+        <div><strong id="summary-count">5</strong><span>完成短语</span></div>
+        <div><strong id="summary-accuracy">0%</strong><span>首次正确</span></div>
+      </div>
+      <button class="primary-button" type="button" id="summary-home">回到首页</button>
+      <button class="secondary-button" type="button" id="summary-again">继续复习</button>
+    </section>
+
+    <section class="screen panel-screen is-hidden" id="subpage-screen">
+      <header class="page-header">
+        <button class="round-icon-button" type="button" data-back="previous" aria-label="返回">
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <h1 id="subpage-title">短语本</h1>
+        <span class="header-spacer"></span>
+      </header>
+      <div id="subpage-content"></div>
+    </section>
+
+    <section class="screen audio-screen is-hidden" id="audio-screen">
+      <header class="page-header">
+        <button class="round-icon-button" type="button" data-back="previous" aria-label="返回">
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+        </button>
+        <h1>随身听</h1>
+        <span class="header-spacer"></span>
+      </header>
+      <div class="audio-player">
+        <div class="audio-orb">♪</div>
+        <p class="eyebrow">NOW PLAYING</p>
+        <h2 id="audio-phrase"></h2>
+        <p id="audio-example"></p>
+        <p id="audio-translation"></p>
+        <div class="audio-controls">
+          <button type="button" id="audio-prev">‹</button>
+          <button type="button" class="audio-main" id="audio-play">播放</button>
+          <button type="button" id="audio-next">›</button>
+        </div>
+        <p class="audio-count" id="audio-count"></p>
+      </div>
+    </section>
+  </main>
+
+  <div class="example-backdrop is-hidden" id="example-backdrop">
+    <article class="example-sheet">
+      <header><div><h2 id="example-source">我的例句</h2><button type="button" id="example-context">◉ 点击标题查看语境</button></div><button type="button" id="example-close">☰</button></header>
+      <div class="example-art" id="example-art"></div>
+      <div class="example-main">
+        <p class="example-sentence" id="example-sentence"></p>
+        <p class="example-translation" id="example-translation"></p>
+        <div class="example-dots" id="example-dots"><span class="active"></span><span></span><span></span><span></span></div>
+      </div>
+      <div class="example-definition" id="example-definition"></div>
+      <footer><span id="example-index">1/1</span><div><button type="button" id="example-next">下一词</button><button type="button" id="example-collapse">收起卡片</button></div></footer>
+    </article>
+  </div>
+
+  <div class="modal-backdrop is-hidden" id="add-phrase-backdrop">
+    <section class="settings-sheet phrase-form-sheet" role="dialog" aria-modal="true" aria-labelledby="add-phrase-title">
+      <header>
+        <div><p class="eyebrow">PERSONAL PHRASE</p><h2 id="add-phrase-title">添加短语</h2></div>
+        <button class="round-icon-button" type="button" id="close-add-phrase" aria-label="关闭">×</button>
+      </header>
+      <form id="add-phrase-form">
+        <label class="form-field">
+          <span>英文短语 <b>*</b></span>
+          <input id="add-phrase-english" type="text" autocomplete="off" autocapitalize="none" placeholder="例如：take a closer look" required>
+        </label>
+        <label class="form-field">
+          <span>中文释义 <b>*</b></span>
+          <input id="add-phrase-meaning" type="text" placeholder="例如：仔细观察" required>
+        </label>
+        <label class="form-field">
+          <span>英文例句</span>
+          <textarea id="add-phrase-sentence" rows="3" placeholder="不填时，会自动生成一条语境例句"></textarea>
+        </label>
+        <label class="form-field">
+          <span>例句翻译</span>
+          <textarea id="add-phrase-translation" rows="2" placeholder="不填时显示“例句翻译待补充”"></textarea>
+        </label>
+        <p class="form-hint">短语会立即加入词库，并从前端开始参与学习和拼写。数据只保存在当前设备。</p>
+        <p class="form-error is-hidden" id="add-phrase-error"></p>
+        <div class="form-actions">
+          <button class="secondary-button" type="button" id="cancel-add-phrase">取消</button>
+          <button class="primary-button" type="submit">保存到词库</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <div class="modal-backdrop is-hidden" id="settings-backdrop">
+    <section class="settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <header>
+        <div><p class="eyebrow">PERSONAL DATA</p><h2 id="settings-title">设置</h2></div>
+        <button class="round-icon-button" type="button" id="close-settings" aria-label="关闭">×</button>
+      </header>
+      <div class="settings-block">
+        <h3>学习数据</h3>
+        <p>进度保存在当前设备。可以导出备份，或在另一台手机导入。</p>
+        <div class="settings-actions">
+          <button class="secondary-button" type="button" id="export-progress">导出进度</button>
+          <button class="secondary-button" type="button" id="import-progress">导入进度</button>
+          <input class="is-hidden" type="file" id="import-file" accept=".json,application/json">
+        </div>
+      </div>
+      <div class="settings-block">
+        <h3>添加到手机桌面</h3>
+        <p>iPhone：用 Safari 打开，分享 → 添加到主屏幕。</p>
+        <p>安卓：Via 或其他浏览器菜单 → 添加到桌面；没有安装选项时可直接保存网址。</p>
+      </div>
+      <div class="settings-block">
+        <h3>重新开始</h3>
+        <p>清除全部学习阶段、拼写与复习记录。</p>
+        <button class="danger-button" type="button" id="reset-progress">清除全部数据</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script src="./data.js"></script>
+  <script src="./examples.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
