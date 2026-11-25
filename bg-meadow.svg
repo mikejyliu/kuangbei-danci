@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1600">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e8f0d6"/>
+      <stop offset=".48" stop-color="#f8edc8"/>
+      <stop offset="1" stop-color="#71915e"/>
+    </linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="24"/></filter>
+  </defs>
+  <rect width="900" height="1600" fill="url(#sky)"/>
+  <g fill="#fff4bb" opacity=".7" filter="url(#soft)">
+    <circle cx="170" cy="390" r="150"/><circle cx="760" cy="240" r="190"/>
+    <circle cx="580" cy="610" r="120"/><circle cx="210" cy="860" r="170"/>
+  </g>
+  <path d="M0 1030 C180 930 330 1080 500 990 S760 940 900 1030 V1600 H0Z" fill="#6f8c58" opacity=".78"/>
+  <path d="M0 1190 C170 1100 290 1170 470 1080 S720 1100 900 980 V1600 H0Z" fill="#4c7448" opacity=".82"/>
+  <g fill="#fff2b5" opacity=".9">
+    <circle cx="80" cy="1140" r="15"/><circle cx="142" cy="1210" r="12"/><circle cx="250" cy="1125" r="17"/>
+    <circle cx="350" cy="1240" r="13"/><circle cx="475" cy="1140" r="16"/><circle cx="620" cy="1210" r="14"/>
+    <circle cx="735" cy="1090" r="17"/><circle cx="830" cy="1190" r="12"/><circle cx="560" cy="1370" r="18"/>
+    <circle cx="220" cy="1430" r="16"/><circle cx="760" cy="1460" r="17"/><circle cx="440" cy="1510" r="13"/>
+  </g>
+  <g stroke="#5c8f60" stroke-width="5" opacity=".5">
+    <path d="M80 1600 Q90 1370 120 1190"/><path d="M250 1600 Q280 1410 330 1260"/>
+    <path d="M620 1600 Q640 1400 690 1260"/><path d="M830 1600 Q810 1370 760 1200"/>
+  </g>
+</svg>
