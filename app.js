@@ -65,9 +65,8 @@
   let detailState = null;
   let exampleState = null;
   let audioState = { ids: [], index: 0, playing: false };
-  let activeAudio = null;
-  let phraseAudio = null;
   let speechPlaybackToken = 0;
+  let speechStartTimer = null;
   let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
   let translationDebounceTimer = null;
@@ -76,6 +75,7 @@
   let translationManuallyEdited = false;
   let addPhraseSubmitting = false;
   const translationCache = new Map();
+  const exampleGenerationCache = new Map();
 
   function $(id) {
     return document.getElementById(id);
@@ -132,6 +132,15 @@
       translation: String(card.translation || "例句翻译待补充。").trim(),
       meaning: String(card.meaning || "").trim(),
       source: String(card.source || "自建"),
+      examples: Array.isArray(card.examples)
+        ? card.examples
+          .map((example) => ({
+            sentence: String(example?.sentence || "").trim(),
+            translation: String(example?.translation || "").trim(),
+            target: String(example?.target || phrase).trim()
+          }))
+          .filter((example) => example.sentence && example.translation)
+        : [],
       custom: true,
       createdAt: Number(card.createdAt) || Date.now()
     };
@@ -714,7 +723,7 @@
     refs["add-phrase-error"].textContent = "";
     refs["add-phrase-submit"].disabled = false;
     refs["add-phrase-submit"].textContent = "保存到词库";
-    setTranslationStatus("输入英文例句后自动生成中文翻译。");
+    setTranslationStatus("保存时会自动生成 3 条生动例句，并逐句翻译。");
     refs["add-phrase-backdrop"].classList.remove("is-hidden");
     setTimeout(() => refs["add-phrase-english"].focus(), 80);
   }
@@ -755,7 +764,7 @@
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(normalized)}&langpair=en%7Czh-CN`;
-      const response = await fetch(url, {
+      const response = await window.fetch(url, {
         signal: controller.signal,
         cache: "no-store",
         headers: { Accept: "application/json" }
@@ -809,6 +818,131 @@
     }
   }
 
+  function normalizeExampleSentence(value) {
+    return String(value || "").replace(/\s+/g, " ").trim();
+  }
+
+  function buildFallbackExamples(phrase) {
+    const usablePhrase = phrase
+      .replace(/\bsb\b/gi, "someone")
+      .replace(/\bsth\b/gi, "something")
+      .replace(/…/g, "...")
+      .replace(/[.!?]+$/, "")
+      .trim();
+    const nounLike = /^(the|a|an)\s+/i.test(usablePhrase)
+      || /(?:effect|prosperity|spring|night|forest|class|engine|seater|conscience|body|taste|balance|term)$/i.test(usablePhrase);
+    const verbLike = /^(be|have|do|get|go|come|take|make|stop|save|sniff|squeeze|while|attribute|refrain|mark|count|draw|strike|interfere|set|settle|spit)\b/i.test(usablePhrase);
+    const noun = usablePhrase.replace(/^(the|a|an)\s+/i, "");
+
+    const contextual = nounLike
+      ? [
+        `Soft light filled the room, and the ${noun} suddenly felt like part of another world.`,
+        `While exploring the old town, she noticed the ${noun} in a completely new way.`,
+        `The memory of the ${noun} stayed with him long after the journey ended.`
+      ]
+      : verbLike
+        ? [
+          `During a busy afternoon, she found a natural way to ${usablePhrase}.`,
+          `The unexpected news made him want to ${usablePhrase} without hesitation.`,
+          `By the end of the journey, everyone had learned how to ${usablePhrase}.`
+        ]
+        : [
+          `The team kept moving ${usablePhrase}, even as the weather began to change.`,
+          `She spoke with quiet confidence ${usablePhrase}, and everyone listened.`,
+          `Looking back, he realized how much that decision mattered ${usablePhrase}.`
+        ];
+
+    return [
+      ...contextual,
+      `In the middle of a lively conversation, the phrase “${usablePhrase}” suddenly made perfect sense.`,
+      `The old story used “${usablePhrase}” in a way that brought the whole scene to life.`,
+      `She wrote “${usablePhrase}” in her notebook and explained why it fit that moment so well.`
+    ];
+  }
+
+  async function requestGeneratedExamples(phrase, meaning) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 14000);
+    try {
+      const prompt = [
+        `Write exactly three vivid, natural English example sentences that correctly use the phrase "${phrase}", and translate every sentence into natural Simplified Chinese.`,
+        `Its Chinese meaning is "${meaning}".`,
+        "Use three different everyday situations.",
+        "Keep each sentence between 8 and 20 words.",
+        'Return only valid JSON in this format: {"examples":[{"sentence":"English sentence","translation":"中文翻译"}]}'
+      ].join(" ");
+      const response = await window.fetch(`https://text.pollinations.ai/${encodeURIComponent(prompt)}`, {
+        signal: controller.signal,
+        cache: "no-store",
+        headers: { Accept: "application/json, text/plain" }
+      });
+      if (!response.ok) throw new Error(`example service ${response.status}`);
+      const content = await response.text();
+      const start = content.indexOf("{");
+      const end = content.lastIndexOf("}");
+      if (start < 0 || end <= start) throw new Error("invalid examples");
+      const data = JSON.parse(content.slice(start, end + 1));
+      if (!Array.isArray(data?.examples)) throw new Error("missing examples");
+      return data.examples
+        .map((example) => ({
+          sentence: normalizeExampleSentence(example?.sentence),
+          translation: normalizeExampleSentence(example?.translation)
+        }))
+        .filter((example) => example.sentence.length >= 12)
+        .slice(0, 3);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function generateVividExamples(phrase, meaning, seedSentence) {
+    const cacheKey = phrase.trim().toLowerCase();
+    const examples = [];
+    const addExample = (value, translation = "") => {
+      const sentence = normalizeExampleSentence(value);
+      if (!sentence) return;
+      if (examples.some((item) => item.sentence.toLowerCase() === sentence.toLowerCase())) return;
+      examples.push({
+        sentence,
+        translation: normalizeExampleSentence(translation)
+      });
+    };
+
+    if (seedSentence) addExample(seedSentence);
+    let generated = exampleGenerationCache.get(cacheKey);
+    if (!generated) {
+      try {
+        generated = await requestGeneratedExamples(phrase, meaning);
+      } catch (_) {
+        generated = [];
+      }
+      if (generated.length) exampleGenerationCache.set(cacheKey, generated);
+    }
+    generated.forEach((example) => addExample(example.sentence, example.translation));
+    buildFallbackExamples(phrase).forEach((sentence) => addExample(sentence));
+    return examples.slice(0, 3);
+  }
+
+  async function translateExampleEntries(examples, seedSentence, seedTranslation) {
+    const entries = [];
+    for (let index = 0; index < examples.length; index += 1) {
+      const example = examples[index];
+      const sentence = example.sentence;
+      let translation = sentence === seedSentence
+        ? seedTranslation.trim()
+        : example.translation;
+      if (!translation) {
+        setTranslationStatus(`正在翻译例句 ${index + 1}/${examples.length}…`);
+        translation = await translateEnglishToChinese(sentence);
+      }
+      entries.push({ sentence, translation, target: "" });
+      if (index < examples.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+    }
+    return entries;
+  }
+
   async function addCustomPhrase() {
     if (addPhraseSubmitting) return;
     const phrase = refs["add-phrase-english"].value.trim().replace(/\s+/g, " ");
@@ -833,39 +967,38 @@
     }
 
     const id = `custom-${Date.now().toString(36)}-${randomInt(100000)}`;
-    const sentence = sentenceInput || `I want to remember the phrase "${phrase}" in a useful context.`;
-    if (!translationInput) {
-      addPhraseSubmitting = true;
-      refs["add-phrase-submit"].disabled = true;
-      refs["add-phrase-submit"].textContent = "正在翻译…";
-      setTranslationStatus("正在为这句英文生成中文翻译…");
-      try {
-        translationInput = await translateEnglishToChinese(sentence);
-        refs["add-phrase-translation"].value = translationInput;
-        setTranslationStatus("已自动生成，可继续手动修改。", "success");
-      } catch (_) {
-        setTranslationStatus("自动翻译失败，请检查网络后重试，或手动填写翻译。", "error");
-        addPhraseSubmitting = false;
-        refs["add-phrase-submit"].disabled = false;
-        refs["add-phrase-submit"].textContent = "保存到词库";
-        return;
-      }
-    }
-    const translation = translationInput;
-    customCards.push(normalizeCustomCard({
-      id,
-      phrase,
-      target: phrase,
-      sentence,
-      translation,
-      meaning,
-      source: "自建",
-      createdAt: Date.now()
-    }));
-    refreshCardIndex();
-    if (!saveCustomCards()) {
-      customCards = customCards.filter((card) => card.id !== id);
+    addPhraseSubmitting = true;
+    refs["add-phrase-submit"].disabled = true;
+    refs["add-phrase-submit"].textContent = "正在生成例句…";
+    setTranslationStatus("正在生成 3 条生动的语境例句…");
+
+    try {
+      const sentences = await generateVividExamples(phrase, meaning, sentenceInput);
+      if (sentences.length < 3) throw new Error("例句数量不足");
+      refs["add-phrase-submit"].textContent = "正在翻译例句…";
+      const exampleEntries = await translateExampleEntries(sentences, sentenceInput, translationInput);
+      const primaryExample = exampleEntries[0];
+      refs["add-phrase-translation"].value = primaryExample.translation;
+      customCards.push(normalizeCustomCard({
+        id,
+        phrase,
+        target: phrase,
+        sentence: primaryExample.sentence,
+        translation: primaryExample.translation,
+        examples: exampleEntries.slice(1),
+        meaning,
+        source: "自建",
+        createdAt: Date.now()
+      }));
       refreshCardIndex();
+      if (!saveCustomCards()) {
+        customCards = customCards.filter((card) => card.id !== id);
+        refreshCardIndex();
+        throw new Error("保存短语失败");
+      }
+      setTranslationStatus("已生成 3 条例句并完成逐句翻译。", "success");
+    } catch (_) {
+      setTranslationStatus("例句或翻译生成失败，请检查网络后重试。", "error");
       addPhraseSubmitting = false;
       refs["add-phrase-submit"].disabled = false;
       refs["add-phrase-submit"].textContent = "保存到词库";
@@ -884,7 +1017,7 @@
     renderHome();
     renderContent();
     renderLibrary();
-    showToast(`已添加：${phrase}`);
+    showToast(`已添加：${phrase} · 3 条例句`);
   }
 
   function applyDailyNewCount(value) {
@@ -1216,7 +1349,7 @@
         <button type="button" data-detail-tab="note">笔记</button>
       </div>
       <div class="detail-panel" id="detail-panel"></div>
-      ${detailState.mode !== "session"
+      ${detailState.mode === "view" && detailState.returnScreen === "library-screen"
         ? '<button class="delete-phrase-button" type="button" data-delete-phrase>删除此短语</button>'
         : ""}`;
     renderDetailPanel("usage");
@@ -1683,80 +1816,59 @@
   function speak(text, onEnd, onError) {
     stopSpeaking();
     const token = speechPlaybackToken;
-    speakWithOnlineAudio(text, onEnd, onError, token);
-  }
-
-  function getPhraseAudio() {
-    if (!phraseAudio) {
-      phraseAudio = document.createElement("audio");
-      phraseAudio.preload = "auto";
-      phraseAudio.playsInline = true;
-      phraseAudio.setAttribute("playsinline", "");
-      phraseAudio.setAttribute("aria-hidden", "true");
-      phraseAudio.style.display = "none";
-      document.body.appendChild(phraseAudio);
-    }
-    return phraseAudio;
-  }
-
-  function playPhraseAudio(url, onEnd, onError, loadErrorMessage, token = speechPlaybackToken) {
-    if (token !== speechPlaybackToken) return;
-    try {
-      const audio = getPhraseAudio();
-      audio.pause();
-      audio.onended = null;
-      audio.onerror = null;
-      activeAudio = audio;
-      activeAudio.onended = () => {
-        if (token !== speechPlaybackToken) return;
-        if (activeAudio === audio) activeAudio = null;
-        onEnd?.();
-      };
-      activeAudio.onerror = () => {
-        if (token !== speechPlaybackToken) return;
-        if (activeAudio === audio) activeAudio = null;
-        showToast(loadErrorMessage);
-        if (onError) onError();
-        else onEnd?.();
-      };
-      activeAudio.src = url;
-      activeAudio.load();
-      const playRequest = activeAudio.play();
-      if (playRequest?.catch) {
-        playRequest.catch(() => {
-          if (token !== speechPlaybackToken) return;
-          if (activeAudio === audio) activeAudio = null;
-          showToast("播放被浏览器拦截，请再次点击播放或发音按钮");
-          if (onError) onError();
-          else onEnd?.();
-        });
-      }
-    } catch (_) {
-      showToast("当前浏览器无法播放语音");
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      showToast("当前浏览器不支持系统语音");
       if (onError) onError();
       else onEnd?.();
+      return;
     }
-  }
 
-  function speakWithOnlineAudio(text, onEnd, onError, token) {
-    playPhraseAudio(
-      `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`,
-      onEnd,
-      onError,
-      "语音加载失败，请检查网络后重试",
-      token
-    );
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-US";
+    utterance.rate = 0.86;
+    utterance.volume = 1;
+    const voices = window.speechSynthesis.getVoices();
+    const voice = voices.find((item) => /^en[-_]US/i.test(item.lang))
+      || voices.find((item) => /^en[-_]/i.test(item.lang));
+    if (voice) utterance.voice = voice;
+
+    speechStartTimer = setTimeout(() => {
+      if (token !== speechPlaybackToken) return;
+      speechStartTimer = null;
+      window.speechSynthesis.cancel();
+      showToast("语音未能启动，请再次点击播放或发音按钮");
+      if (onError) onError();
+      else onEnd?.();
+    }, 5000);
+    utterance.onstart = () => {
+      if (token !== speechPlaybackToken) return;
+      clearTimeout(speechStartTimer);
+      speechStartTimer = null;
+    };
+    utterance.onend = () => {
+      if (token !== speechPlaybackToken) return;
+      clearTimeout(speechStartTimer);
+      speechStartTimer = null;
+      onEnd?.();
+    };
+    utterance.onerror = () => {
+      if (token !== speechPlaybackToken) return;
+      clearTimeout(speechStartTimer);
+      speechStartTimer = null;
+      showToast("系统语音播放失败，请检查手机语音设置");
+      if (onError) onError();
+      else onEnd?.();
+    };
+    window.speechSynthesis.speak(utterance);
   }
 
   function stopSpeaking() {
     speechPlaybackToken += 1;
-    if (activeAudio) {
-      const audio = activeAudio;
-      activeAudio = null;
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
+    if (speechStartTimer) {
+      clearTimeout(speechStartTimer);
+      speechStartTimer = null;
     }
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   }
 
   function stopAudioPlayback() {
@@ -2124,7 +2236,7 @@
       clearTimeout(translationDebounceTimer);
       if (!refs["add-phrase-sentence"].value.trim()) {
         if (!translationManuallyEdited) refs["add-phrase-translation"].value = "";
-        setTranslationStatus("输入英文例句后自动生成中文翻译。");
+        setTranslationStatus("保存时会自动生成 3 条生动例句，并逐句翻译。");
         return;
       }
       if (translationManuallyEdited && refs["add-phrase-translation"].value.trim()) {
