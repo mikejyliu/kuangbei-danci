@@ -64,6 +64,8 @@
   let exampleState = null;
   let audioState = { ids: [], index: 0, playing: false };
   let activeAudio = null;
+  let audioProbe = null;
+  let mediaPlaybackUnlocked = false;
   let speechFallbackTimer = null;
   let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
@@ -1444,6 +1446,7 @@
     try {
       activeAudio = new Audio(`https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`);
       activeAudio.preload = "auto";
+      activeAudio.playsInline = true;
       activeAudio.onended = () => {
         activeAudio = null;
         onEnd?.();
@@ -1457,13 +1460,38 @@
       if (playRequest?.catch) {
         playRequest.catch(() => {
           activeAudio = null;
-          showToast("浏览器拦截了语音播放，请再点一次");
+          mediaPlaybackUnlocked = false;
+          showToast("语音被浏览器拦截。请允许本站播放声音，再到设置中点“测试发音”");
           onEnd?.();
         });
       }
     } catch (_) {
       showToast("当前浏览器无法播放语音");
       onEnd?.();
+    }
+  }
+
+  function unlockAudioPlayback() {
+    if (mediaPlaybackUnlocked) return;
+    try {
+      if (!audioProbe) {
+        audioProbe = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=");
+        audioProbe.preload = "auto";
+        audioProbe.playsInline = true;
+        audioProbe.volume = 0;
+      }
+      const playRequest = audioProbe.play();
+      if (playRequest?.then) {
+        playRequest.then(() => {
+          audioProbe.pause();
+          audioProbe.currentTime = 0;
+          mediaPlaybackUnlocked = true;
+        }).catch(() => {
+          mediaPlaybackUnlocked = false;
+        });
+      }
+    } catch (_) {
+      mediaPlaybackUnlocked = false;
     }
   }
 
@@ -1612,6 +1640,7 @@
   }
 
   function bindEvents() {
+    document.addEventListener("pointerdown", unlockAudioPlayback, { capture: true, once: true, passive: true });
     refs["learn-button"].addEventListener("click", startLearn);
     refs["review-button"].addEventListener("click", startReview);
     refs["featured-word"].addEventListener("click", () => {
@@ -1624,6 +1653,10 @@
       applyHomeScene();
     });
     refs["avatar-button"].addEventListener("click", openSettings);
+    refs["test-voice"].addEventListener("click", () => {
+      unlockAudioPlayback();
+      speak("Hello. This is an English voice test.");
+    });
 
     document.querySelectorAll("[data-nav]").forEach((button) => {
       button.addEventListener("click", () => {
