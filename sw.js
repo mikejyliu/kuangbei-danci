@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "phrase-context-v12";
+const CACHE_NAME = "phrase-context-v13";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -20,28 +20,28 @@ const APP_SHELL = [
   "./bg-forest.svg",
   "./bg-spring.svg",
   "./bg-night.svg",
-  "./scenes/alpine.jpg",
-  "./scenes/harbor.jpg",
-  "./scenes/bloom.jpg",
-  "./scenes/moonlit.jpg",
-  "./scenes/glimmer.jpg",
-  "./scenes/snowfall.jpg",
-  "./scenes/sanctuary.jpg",
-  "./scenes/moonrise.jpg",
-  "./scenes/reflection.jpg",
-  "./scenes/luminous.jpg",
-  "./scenes/solitude.jpg",
-  "./scenes/aurora.jpg",
-  "./scenes/twilight.jpg",
-  "./scenes/beacon.jpg",
-  "./scenes/petrichor.jpg",
-  "./scenes/mist.jpg",
-  "./scenes/voyage.jpg",
-  "./scenes/cliffside.jpg",
-  "./scenes/starlight.jpg",
-  "./scenes/surge.jpg",
-  "./scenes/meadow.jpg",
-  "./scenes/autumn.jpg"
+  "./alpine.jpg",
+  "./harbor.jpg",
+  "./bloom.jpg",
+  "./moonlit.jpg",
+  "./glimmer.jpg",
+  "./snowfall.jpg",
+  "./sanctuary.jpg",
+  "./moonrise.jpg",
+  "./reflection.jpg",
+  "./luminous.jpg",
+  "./solitude.jpg",
+  "./aurora.jpg",
+  "./twilight.jpg",
+  "./beacon.jpg",
+  "./petrichor.jpg",
+  "./mist.jpg",
+  "./voyage.jpg",
+  "./cliffside.jpg",
+  "./starlight.jpg",
+  "./surge.jpg",
+  "./meadow.jpg",
+  "./autumn.jpg"
 ];
 
 self.addEventListener("install", (event) => {
