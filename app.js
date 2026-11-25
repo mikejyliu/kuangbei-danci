@@ -5,16 +5,18 @@
   const phraseExamples = window.PHRASE_EXAMPLES && typeof window.PHRASE_EXAMPLES === "object"
     ? window.PHRASE_EXAMPLES
     : {};
-  let customCards = loadCustomCards();
-  let cards = [...builtInCards, ...customCards];
-  let cardMap = new Map(cards.map((card) => [card.id, card]));
   const STORAGE_KEY = "phrase-context-state-v2";
   const OLD_STORAGE_KEY = "phrase-context-progress-v1";
   const CUSTOM_CARDS_KEY = "phrase-context-custom-cards-v1";
+  const DELETED_CARD_IDS_KEY = "phrase-context-deleted-card-ids-v1";
   const DAY_MS = 24 * 60 * 60 * 1000;
   const DEFAULT_DAILY_NEW = 5;
   const GAP_MIN = 3;
   const GAP_MAX = 5;
+  let deletedCardIds = loadDeletedCardIds();
+  let customCards = loadCustomCards();
+  let cards = getVisibleCards();
+  let cardMap = new Map(cards.map((card) => [card.id, card]));
 
   const scenes = [
     { file: "./alpine.jpg", title: "Alpine", meaning: "高山的", ink: "light" },
@@ -64,10 +66,7 @@
   let exampleState = null;
   let audioState = { ids: [], index: 0, playing: false };
   let activeAudio = null;
-  let speechAudio = null;
-  let audioProbe = null;
-  let mediaPlaybackUnlocked = false;
-  let speechFallbackTimer = null;
+  let phraseAudio = null;
   let speechPlaybackToken = 0;
   let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
@@ -100,6 +99,29 @@
     }
   }
 
+  function loadDeletedCardIds() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DELETED_CARD_IDS_KEY) || "[]");
+      return new Set(Array.isArray(saved) ? saved.map(String) : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveDeletedCardIds() {
+    try {
+      localStorage.setItem(DELETED_CARD_IDS_KEY, JSON.stringify([...deletedCardIds]));
+      return true;
+    } catch (_) {
+      showToast("无法保存短语库更改，请检查浏览器存储权限");
+      return false;
+    }
+  }
+
+  function getVisibleCards() {
+    return [...builtInCards, ...customCards].filter((card) => !deletedCardIds.has(String(card.id)));
+  }
+
   function normalizeCustomCard(card) {
     const phrase = String(card.phrase || "").trim();
     return {
@@ -126,7 +148,7 @@
   }
 
   function refreshCardIndex() {
-    cards = [...builtInCards, ...customCards];
+    cards = getVisibleCards();
     cardMap = new Map(cards.map((card) => [card.id, card]));
   }
 
@@ -371,7 +393,7 @@
       }
       saveState();
     }
-    if (!state.daily.newIds.length) {
+    if (!state.daily.newIds.length && cards.length) {
       state.daily.newIds = chooseDailyNew();
       saveState();
     }
@@ -488,7 +510,11 @@
     const learnActive = state.active?.type === "learn";
     const reviewActive = state.active?.type === "review";
 
-    if (state.active?.type === "learn") {
+    if (!cards.length) {
+      refs["learn-meta"].textContent = "短语库为空";
+      refs["learn-status"].textContent = "—";
+      refs["learn-status"].className = "entry-status";
+    } else if (state.active?.type === "learn") {
       refs["learn-meta"].textContent = `继续 · ${state.active.totalCards.length} 条`;
       refs["learn-status"].textContent = "继续";
       refs["learn-status"].className = "entry-status number";
@@ -636,6 +662,22 @@
       button.addEventListener("click", () => openDetailFromLibrary(id));
       refs["phrase-list"].append(button);
     });
+    if (!ids.length) {
+      const empty = document.createElement("p");
+      empty.className = "library-empty";
+      empty.textContent = cards.length
+        ? "没有符合当前筛选条件的短语"
+        : "短语库目前为空";
+      refs["phrase-list"].append(empty);
+    }
+    if (deletedCardIds.size) {
+      const restoreButton = document.createElement("button");
+      restoreButton.className = "restore-phrases-button";
+      restoreButton.type = "button";
+      restoreButton.textContent = `恢复已移出的 ${deletedCardIds.size} 条短语`;
+      restoreButton.addEventListener("click", restoreDeletedPhrases);
+      refs["phrase-list"].append(restoreButton);
+    }
   }
 
   function openLibrary(mode, fromContent) {
@@ -779,8 +821,13 @@
       refs["add-phrase-error"].classList.remove("is-hidden");
       return;
     }
-    if (cards.some((card) => card.phrase.trim().toLowerCase() === phrase.toLowerCase())) {
-      refs["add-phrase-error"].textContent = "词库中已经有这个短语了。";
+    const existingCard = [...builtInCards, ...customCards].find(
+      (card) => card.phrase.trim().toLowerCase() === phrase.toLowerCase()
+    );
+    if (existingCard) {
+      refs["add-phrase-error"].textContent = deletedCardIds.has(existingCard.id)
+        ? "这个短语已被移出词库，请在短语库底部恢复。"
+        : "词库中已经有这个短语了。";
       refs["add-phrase-error"].classList.remove("is-hidden");
       return;
     }
@@ -1169,7 +1216,7 @@
         <button type="button" data-detail-tab="note">笔记</button>
       </div>
       <div class="detail-panel" id="detail-panel"></div>
-      ${card.custom && detailState.mode !== "session"
+      ${detailState.mode !== "session"
         ? '<button class="delete-phrase-button" type="button" data-delete-phrase>删除此短语</button>'
         : ""}`;
     renderDetailPanel("usage");
@@ -1186,7 +1233,7 @@
       });
     });
     refs["detail-content"].querySelector("[data-delete-phrase]")?.addEventListener("click", () => {
-      deleteCustomPhrase(card.id);
+      removePhraseFromLibrary(card.id);
     });
     if (state.settings.autoSpeak) {
       setTimeout(() => {
@@ -1220,20 +1267,17 @@
     }
   }
 
-  function deleteCustomPhrase(cardId) {
+  function removePhraseFromLibrary(cardId) {
     const card = cardMap.get(cardId);
-    if (!card?.custom) {
-      showToast("内置短语不能从这里删除");
-      return;
-    }
-    if (!window.confirm(`确定删除“${card.phrase}”吗？\n学习进度、笔记和每日队列中的记录也会一并删除，此操作无法撤销。`)) {
+    if (!card) return;
+    if (!window.confirm(`确定从短语库移除“${card.phrase}”吗？\n学习进度、笔记和每日队列中的记录也会一并删除。以后可以从短语库底部恢复。`)) {
       return;
     }
 
-    const previousCustomCards = customCards;
-    customCards = customCards.filter((item) => item.id !== cardId);
-    if (!saveCustomCards()) {
-      customCards = previousCustomCards;
+    const previousDeletedCardIds = new Set(deletedCardIds);
+    deletedCardIds.add(cardId);
+    if (!saveDeletedCardIds()) {
+      deletedCardIds = previousDeletedCardIds;
       return;
     }
 
@@ -1268,7 +1312,38 @@
     renderLibrary();
     if (returnScreen === "home-screen") navigate("home-screen", false);
     else navigate("library-screen", false);
-    showToast(`已删除：${card.phrase}`);
+    showToast(`已移出短语库：${card.phrase}`);
+  }
+
+  function restoreDeletedPhrases() {
+    const restoreCount = deletedCardIds.size;
+    if (!restoreCount) {
+      showToast("没有已移除的短语");
+      return;
+    }
+    if (!window.confirm(`恢复 ${restoreCount} 条已移出的短语吗？`)) return;
+
+    const restoredIds = [...deletedCardIds];
+    const previousDeletedCardIds = new Set(deletedCardIds);
+    deletedCardIds.clear();
+    if (!saveDeletedCardIds()) {
+      deletedCardIds = previousDeletedCardIds;
+      return;
+    }
+
+    refreshCardIndex();
+    const restoredUnlearnedIds = restoredIds.filter((id) => cardMap.has(id) && !cardRecord(id).learnedDate);
+    state.daily.newIds = [...new Set([
+      ...restoredUnlearnedIds,
+      ...state.daily.newIds.filter((id) => cardMap.has(id))
+    ])].slice(0, dailyNewTarget());
+    libraryState.ids = cards.map((card) => card.id);
+    saveState();
+    renderHome();
+    renderContent();
+    renderProgress();
+    renderLibrary();
+    showToast(`已恢复 ${restoreCount} 条短语`);
   }
 
   function nextFromDetail() {
@@ -1608,74 +1683,26 @@
   function speak(text, onEnd, onError) {
     stopSpeaking();
     const token = speechPlaybackToken;
-    const fallback = () => {
-      if (token !== speechPlaybackToken) return;
-      speakWithOnlineAudio(text, onEnd, onError, token);
-    };
-    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-      fallback();
-      return;
-    }
-
-    const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) {
-      fallback();
-      return;
-    }
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "en-US";
-    utterance.rate = 0.86;
-    utterance.volume = 1;
-    const voice = voices.find((item) => /^en[-_]US/i.test(item.lang)) || voices.find((item) => /^en[-_]/i.test(item.lang));
-    if (voice) utterance.voice = voice;
-    let started = false;
-    let finished = false;
-    speechFallbackTimer = setTimeout(() => {
-      if (token !== speechPlaybackToken) return;
-      if (started || finished) return;
-      window.speechSynthesis.cancel();
-      fallback();
-    }, 2200);
-    utterance.onstart = () => {
-      if (token !== speechPlaybackToken) return;
-      started = true;
-      clearTimeout(speechFallbackTimer);
-      speechFallbackTimer = null;
-    };
-    utterance.onend = () => {
-      if (token !== speechPlaybackToken) return;
-      finished = true;
-      clearTimeout(speechFallbackTimer);
-      speechFallbackTimer = null;
-      onEnd?.();
-    };
-    utterance.onerror = () => {
-      if (token !== speechPlaybackToken) return;
-      finished = true;
-      clearTimeout(speechFallbackTimer);
-      speechFallbackTimer = null;
-      fallback();
-    };
-    window.speechSynthesis.speak(utterance);
+    speakWithOnlineAudio(text, onEnd, onError, token);
   }
 
-  function getSpeechAudio() {
-    if (!speechAudio) {
-      speechAudio = document.createElement("audio");
-      speechAudio.preload = "auto";
-      speechAudio.playsInline = true;
-      speechAudio.setAttribute("playsinline", "");
-      speechAudio.setAttribute("aria-hidden", "true");
-      speechAudio.style.display = "none";
-      document.body.appendChild(speechAudio);
+  function getPhraseAudio() {
+    if (!phraseAudio) {
+      phraseAudio = document.createElement("audio");
+      phraseAudio.preload = "auto";
+      phraseAudio.playsInline = true;
+      phraseAudio.setAttribute("playsinline", "");
+      phraseAudio.setAttribute("aria-hidden", "true");
+      phraseAudio.style.display = "none";
+      document.body.appendChild(phraseAudio);
     }
-    return speechAudio;
+    return phraseAudio;
   }
 
-  function playSpeechAudio(url, onEnd, onError, loadErrorMessage, token = speechPlaybackToken) {
+  function playPhraseAudio(url, onEnd, onError, loadErrorMessage, token = speechPlaybackToken) {
     if (token !== speechPlaybackToken) return;
     try {
-      const audio = getSpeechAudio();
+      const audio = getPhraseAudio();
       audio.pause();
       audio.onended = null;
       audio.onerror = null;
@@ -1699,8 +1726,7 @@
         playRequest.catch(() => {
           if (token !== speechPlaybackToken) return;
           if (activeAudio === audio) activeAudio = null;
-          mediaPlaybackUnlocked = false;
-          showToast("语音被浏览器拦截。请允许本站播放声音，再到设置中点“测试发音”");
+          showToast("播放被浏览器拦截，请再次点击播放或发音按钮");
           if (onError) onError();
           else onEnd?.();
         });
@@ -1713,7 +1739,7 @@
   }
 
   function speakWithOnlineAudio(text, onEnd, onError, token) {
-    playSpeechAudio(
+    playPhraseAudio(
       `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`,
       onEnd,
       onError,
@@ -1722,37 +1748,8 @@
     );
   }
 
-  function unlockAudioPlayback() {
-    if (mediaPlaybackUnlocked) return;
-    try {
-      if (!audioProbe) {
-        audioProbe = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=");
-        audioProbe.preload = "auto";
-        audioProbe.playsInline = true;
-        audioProbe.volume = 0;
-      }
-      const playRequest = audioProbe.play();
-      if (playRequest?.then) {
-        playRequest.then(() => {
-          audioProbe.pause();
-          audioProbe.currentTime = 0;
-          mediaPlaybackUnlocked = true;
-        }).catch(() => {
-          mediaPlaybackUnlocked = false;
-        });
-      }
-    } catch (_) {
-      mediaPlaybackUnlocked = false;
-    }
-  }
-
   function stopSpeaking() {
     speechPlaybackToken += 1;
-    if (speechFallbackTimer) {
-      clearTimeout(speechFallbackTimer);
-      speechFallbackTimer = null;
-    }
-    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (activeAudio) {
       const audio = activeAudio;
       activeAudio = null;
@@ -1771,10 +1768,11 @@
   function exportProgress() {
     const payload = {
       app: "phrase-context",
-      version: 3,
+      version: 4,
       exportedAt: new Date().toISOString(),
       state,
-      customCards
+      customCards,
+      deletedCardIds: [...deletedCardIds]
     };
     downloadText(JSON.stringify(payload, null, 2), `狂背单词_学习进度_${todayKey()}.json`, "application/json");
   }
@@ -1811,8 +1809,12 @@
           .filter((card) => card && card.id && card.phrase && card.meaning)
           .map((card) => normalizeCustomCard(card));
         saveCustomCards();
-        refreshCardIndex();
       }
+      deletedCardIds = new Set(
+        Array.isArray(parsed.deletedCardIds) ? parsed.deletedCardIds.map(String) : []
+      );
+      saveDeletedCardIds();
+      refreshCardIndex();
       state = normalizeState(parsed.state);
       saveState();
       closeSettings();
@@ -1828,13 +1830,19 @@
   }
 
   function resetProgress() {
-    if (!window.confirm("确定清除全部学习进度吗？此操作无法撤销。")) return;
+    if (!window.confirm("确定清除全部学习进度并恢复所有已移出的短语吗？此操作无法撤销。")) return;
+    deletedCardIds.clear();
+    saveDeletedCardIds();
+    refreshCardIndex();
     state = blankState();
     ensureDaily();
     saveState();
     closeSettings();
     renderHome();
-    showToast("全部学习进度已清除");
+    renderContent();
+    renderProgress();
+    renderLibrary();
+    showToast("学习进度已清除，全部短语已恢复");
   }
 
   function openSettings() {
@@ -1901,7 +1909,6 @@
   }
 
   function bindEvents() {
-    document.addEventListener("pointerdown", unlockAudioPlayback, { capture: true, once: true, passive: true });
     refs["learn-button"].addEventListener("click", startLearn);
     refs["review-button"].addEventListener("click", startReview);
     refs["featured-word"].addEventListener("click", () => {
@@ -1915,7 +1922,6 @@
     });
     refs["avatar-button"].addEventListener("click", openSettings);
     refs["test-voice"].addEventListener("click", () => {
-      unlockAudioPlayback();
       speak(cards[0]?.phrase || "Hello");
     });
 
@@ -2235,7 +2241,7 @@
     if (route === "learn") startLearn();
     if (route === "review") startReview();
     if (route === "spelling") startSpellingOnly(state.daily.newIds, "spell");
-    if (route === "detail") {
+    if (route === "detail" && cards.length) {
       const cardId = cardMap.has(params.get("id")) ? params.get("id") : cards[0].id;
       detailState = { cardId, mode: "view", returnScreen: "home-screen" };
       renderDetail();
