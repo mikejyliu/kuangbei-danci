@@ -2082,6 +2082,44 @@ svg {
   color: #ff9b67;
 }
 
+.form-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.form-field-heading label {
+  color: #cdd3d8;
+  font-size: .75rem;
+  font-weight: 650;
+}
+
+.form-field-heading button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid rgba(255,196,151,.28);
+  border-radius: 999px;
+  background: rgba(255,107,26,.12);
+  color: #ffc49f;
+  font-size: .66rem;
+  font-weight: 700;
+}
+
+.form-field-heading button:disabled {
+  opacity: .55;
+}
+
+.form-field-note {
+  margin: 0;
+  color: #7f8b95;
+  font-size: .66rem;
+  line-height: 1.5;
+}
+
+.form-field-note.success { color: #78c9aa; }
+.form-field-note.error { color: #ffb2a8; }
+
 .form-field input,
 .form-field textarea {
   width: 100%;

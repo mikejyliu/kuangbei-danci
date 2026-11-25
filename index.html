@@ -386,15 +386,19 @@
           <span>英文例句</span>
           <textarea id="add-phrase-sentence" rows="3" placeholder="不填时，会自动生成一条语境例句"></textarea>
         </label>
-        <label class="form-field">
-          <span>例句翻译</span>
-          <textarea id="add-phrase-translation" rows="2" placeholder="不填时显示“例句翻译待补充”"></textarea>
-        </label>
-        <p class="form-hint">短语会立即加入词库，并从前端开始参与学习和拼写。数据只保存在当前设备。</p>
+        <div class="form-field">
+          <div class="form-field-heading">
+            <label for="add-phrase-translation">例句翻译</label>
+            <button type="button" id="auto-translate-example">自动翻译</button>
+          </div>
+          <textarea id="add-phrase-translation" rows="2" placeholder="填写英文例句后会自动生成，也可以手动修改"></textarea>
+          <p class="form-field-note" id="translation-status" aria-live="polite">输入英文例句后自动生成中文翻译。</p>
+        </div>
+        <p class="form-hint">自动翻译会联网调用 MyMemory；生成结果仍可手动修改。学习数据只保存在当前设备。</p>
         <p class="form-error is-hidden" id="add-phrase-error"></p>
         <div class="form-actions">
           <button class="secondary-button" type="button" id="cancel-add-phrase">取消</button>
-          <button class="primary-button" type="submit">保存到词库</button>
+          <button class="primary-button" type="submit" id="add-phrase-submit">保存到词库</button>
         </div>
       </form>
     </section>
@@ -436,6 +440,7 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="./data.js"></script>
+  <script src="./voice-sprite.js"></script>
   <script src="./examples.js"></script>
   <script src="./app.js"></script>
 </body>

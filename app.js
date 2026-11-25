@@ -65,11 +65,21 @@
   let audioState = { ids: [], index: 0, playing: false };
   let activeAudio = null;
   let speechAudio = null;
+  let spriteAudio = null;
+  let localAudioLookup = null;
+  let spritePlaybackTimer = null;
+  let spritePlaybackToken = 0;
   let audioProbe = null;
   let mediaPlaybackUnlocked = false;
   let speechFallbackTimer = null;
   let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
+  let translationDebounceTimer = null;
+  let translationRequestId = 0;
+  let translationController = null;
+  let translationManuallyEdited = false;
+  let addPhraseSubmitting = false;
+  const translationCache = new Map();
 
   function $(id) {
     return document.getElementById(id);
@@ -652,22 +662,117 @@
   }
 
   function openAddPhrase() {
+    clearTimeout(translationDebounceTimer);
+    translationController?.abort();
+    translationRequestId += 1;
+    translationManuallyEdited = false;
+    addPhraseSubmitting = false;
     refs["add-phrase-form"].reset();
     refs["add-phrase-error"].classList.add("is-hidden");
     refs["add-phrase-error"].textContent = "";
+    refs["add-phrase-submit"].disabled = false;
+    refs["add-phrase-submit"].textContent = "保存到词库";
+    setTranslationStatus("输入英文例句后自动生成中文翻译。");
     refs["add-phrase-backdrop"].classList.remove("is-hidden");
     setTimeout(() => refs["add-phrase-english"].focus(), 80);
   }
 
   function closeAddPhrase() {
+    clearTimeout(translationDebounceTimer);
+    translationController?.abort();
+    translationRequestId += 1;
+    refs["add-phrase-submit"].disabled = false;
+    refs["add-phrase-submit"].textContent = "保存到词库";
+    addPhraseSubmitting = false;
     refs["add-phrase-backdrop"].classList.add("is-hidden");
   }
 
-  function addCustomPhrase() {
+  function setTranslationStatus(message, tone = "") {
+    const status = refs["translation-status"];
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle("success", tone === "success");
+    status.classList.toggle("error", tone === "error");
+  }
+
+  function decodeHtmlEntities(value) {
+    const textarea = document.createElement("textarea");
+    textarea.innerHTML = value;
+    return textarea.value;
+  }
+
+  async function translateEnglishToChinese(text) {
+    const normalized = String(text || "").trim().replace(/\s+/g, " ");
+    if (!normalized) throw new Error("没有可翻译的英文例句");
+    if (normalized.length > 480) throw new Error("英文例句过长，暂时无法自动翻译");
+    if (translationCache.has(normalized)) return translationCache.get(normalized);
+
+    translationController?.abort();
+    const controller = new AbortController();
+    translationController = controller;
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(normalized)}&langpair=en%7Czh-CN`;
+      const response = await fetch(url, {
+        signal: controller.signal,
+        cache: "no-store",
+        headers: { Accept: "application/json" }
+      });
+      if (!response.ok) throw new Error(`翻译服务返回 ${response.status}`);
+      const data = await response.json();
+      const translated = decodeHtmlEntities(String(data?.responseData?.translatedText || "")).trim();
+      if (!translated || /MYMEMORY WARNING/i.test(translated)) {
+        throw new Error("翻译服务暂时不可用");
+      }
+      translationCache.set(normalized, translated);
+      return translated;
+    } finally {
+      clearTimeout(timeout);
+      if (translationController === controller) translationController = null;
+    }
+  }
+
+  async function autoTranslateCurrentExample(force = false) {
+    const sentence = refs["add-phrase-sentence"].value.trim();
+    const translationInput = refs["add-phrase-translation"];
+    const button = refs["auto-translate-example"];
+    if (!sentence) {
+      if (force) setTranslationStatus("请先填写英文例句。", "error");
+      return "";
+    }
+    if (!force && translationManuallyEdited && translationInput.value.trim()) {
+      setTranslationStatus("已保留你的手动翻译。");
+      return translationInput.value.trim();
+    }
+
+    const requestId = ++translationRequestId;
+    button.disabled = true;
+    setTranslationStatus("正在自动生成中文翻译…");
+    try {
+      const translated = await translateEnglishToChinese(sentence);
+      if (requestId !== translationRequestId) return "";
+      translationInput.value = translated;
+      translationManuallyEdited = false;
+      setTranslationStatus("已自动生成，可继续手动修改。", "success");
+      return translated;
+    } catch (error) {
+      if (requestId !== translationRequestId) return "";
+      const message = error?.name === "AbortError"
+        ? "自动翻译超时，请检查网络后重试。"
+        : "自动翻译失败，请检查网络或手动填写。";
+      setTranslationStatus(message, "error");
+      return "";
+    } finally {
+      if (requestId === translationRequestId) button.disabled = false;
+    }
+  }
+
+  async function addCustomPhrase() {
+    if (addPhraseSubmitting) return;
     const phrase = refs["add-phrase-english"].value.trim().replace(/\s+/g, " ");
     const meaning = refs["add-phrase-meaning"].value.trim();
     const sentenceInput = refs["add-phrase-sentence"].value.trim();
-    const translationInput = refs["add-phrase-translation"].value.trim();
+    let translationInput = refs["add-phrase-translation"].value.trim();
 
     if (!phrase || !meaning) {
       refs["add-phrase-error"].textContent = "英文短语和中文释义都必须填写。";
@@ -682,7 +787,24 @@
 
     const id = `custom-${Date.now().toString(36)}-${randomInt(100000)}`;
     const sentence = sentenceInput || `I want to remember the phrase "${phrase}" in a useful context.`;
-    const translation = translationInput || "例句翻译待补充。";
+    if (!translationInput) {
+      addPhraseSubmitting = true;
+      refs["add-phrase-submit"].disabled = true;
+      refs["add-phrase-submit"].textContent = "正在翻译…";
+      setTranslationStatus("正在为这句英文生成中文翻译…");
+      try {
+        translationInput = await translateEnglishToChinese(sentence);
+        refs["add-phrase-translation"].value = translationInput;
+        setTranslationStatus("已自动生成，可继续手动修改。", "success");
+      } catch (_) {
+        setTranslationStatus("自动翻译失败，请检查网络后重试，或手动填写翻译。", "error");
+        addPhraseSubmitting = false;
+        refs["add-phrase-submit"].disabled = false;
+        refs["add-phrase-submit"].textContent = "保存到词库";
+        return;
+      }
+    }
+    const translation = translationInput;
     customCards.push(normalizeCustomCard({
       id,
       phrase,
@@ -697,6 +819,9 @@
     if (!saveCustomCards()) {
       customCards = customCards.filter((card) => card.id !== id);
       refreshCardIndex();
+      addPhraseSubmitting = false;
+      refs["add-phrase-submit"].disabled = false;
+      refs["add-phrase-submit"].textContent = "保存到词库";
       return;
     }
 
@@ -707,6 +832,7 @@
     refs["library-search"].value = "";
     libraryState.ids = cards.map((card) => card.id);
     saveState();
+    addPhraseSubmitting = false;
     closeAddPhrase();
     renderHome();
     renderContent();
@@ -1417,8 +1543,28 @@
     }, stopOnFailure);
   }
 
+  function getLocalAudioTrack(text) {
+    const spriteData = window.PHRASE_AUDIO_SPRITE;
+    if (!spriteData?.tracks) return null;
+    if (!localAudioLookup) {
+      localAudioLookup = new Map();
+      builtInCards.forEach((card) => {
+        const tracks = spriteData.tracks[card.id];
+        if (!tracks) return;
+        localAudioLookup.set(String(card.phrase).trim(), tracks.phrase);
+        localAudioLookup.set(String(card.sentence).trim(), tracks.sentence);
+      });
+    }
+    return localAudioLookup.get(String(text).trim()) || null;
+  }
+
   function speak(text, onEnd, onError) {
     stopSpeaking();
+    const localTrack = getLocalAudioTrack(text);
+    if (localTrack) {
+      playSpriteSegment(localTrack, onEnd, onError);
+      return;
+    }
     const fallback = () => speakWithOnlineAudio(text, onEnd, onError);
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
       fallback();
@@ -1463,6 +1609,80 @@
     window.speechSynthesis.speak(utterance);
   }
 
+  function getSpriteAudio() {
+    const spriteData = window.PHRASE_AUDIO_SPRITE;
+    if (!spriteData?.url) return null;
+    if (!spriteAudio) {
+      spriteAudio = document.createElement("audio");
+      spriteAudio.preload = "auto";
+      spriteAudio.playsInline = true;
+      spriteAudio.setAttribute("playsinline", "");
+      spriteAudio.setAttribute("aria-hidden", "true");
+      spriteAudio.style.display = "none";
+      spriteAudio.src = spriteData.url;
+      document.body.appendChild(spriteAudio);
+      spriteAudio.load();
+    }
+    return spriteAudio;
+  }
+
+  function playSpriteSegment(track, onEnd, onError) {
+    const audio = getSpriteAudio();
+    if (!audio || !Number.isFinite(track?.start) || !Number.isFinite(track?.end)) {
+      showToast("本地发音索引缺失");
+      if (onError) onError();
+      else onEnd?.();
+      return;
+    }
+    const token = ++spritePlaybackToken;
+    clearInterval(spritePlaybackTimer);
+    audio.pause();
+    const finish = () => {
+      if (token !== spritePlaybackToken) return;
+      clearInterval(spritePlaybackTimer);
+      spritePlaybackTimer = null;
+      audio.pause();
+      onEnd?.();
+    };
+    const fail = () => {
+      if (token !== spritePlaybackToken) return;
+      clearInterval(spritePlaybackTimer);
+      spritePlaybackTimer = null;
+      audio.pause();
+      showToast("本地发音加载失败，请刷新后重试");
+      if (onError) onError();
+      else onEnd?.();
+    };
+    audio.onerror = fail;
+    spritePlaybackTimer = setInterval(() => {
+      if (token !== spritePlaybackToken) return;
+      if (audio.currentTime >= track.end - 0.035) finish();
+    }, 30);
+    const beginPlayback = () => {
+      if (token !== spritePlaybackToken) return;
+      try {
+        audio.currentTime = track.start;
+      } catch (_) {}
+      const playRequest = audio.play();
+      if (!playRequest?.catch) return;
+      playRequest.catch(() => {
+        if (token !== spritePlaybackToken) return;
+        clearInterval(spritePlaybackTimer);
+        spritePlaybackTimer = null;
+        mediaPlaybackUnlocked = false;
+        showToast("语音被浏览器拦截。请直接点击“播放”或“测试发音”");
+        if (onError) onError();
+        else onEnd?.();
+      });
+    };
+    if (audio.readyState >= 1) {
+      beginPlayback();
+    } else {
+      audio.addEventListener("loadedmetadata", beginPlayback, { once: true });
+      audio.load();
+    }
+  }
+
   function getSpeechAudio() {
     if (!speechAudio) {
       speechAudio = document.createElement("audio");
@@ -1476,7 +1696,7 @@
     return speechAudio;
   }
 
-  function speakWithOnlineAudio(text, onEnd, onError) {
+  function playSpeechAudio(url, onEnd, onError, loadErrorMessage) {
     try {
       const audio = getSpeechAudio();
       audio.pause();
@@ -1489,11 +1709,11 @@
       };
       activeAudio.onerror = () => {
         activeAudio = null;
-        showToast("语音加载失败，请检查网络后重试");
+        showToast(loadErrorMessage);
         if (onError) onError();
         else onEnd?.();
       };
-      activeAudio.src = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`;
+      activeAudio.src = url;
       activeAudio.load();
       const playRequest = activeAudio.play();
       if (playRequest?.catch) {
@@ -1510,6 +1730,15 @@
       if (onError) onError();
       else onEnd?.();
     }
+  }
+
+  function speakWithOnlineAudio(text, onEnd, onError) {
+    playSpeechAudio(
+      `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`,
+      onEnd,
+      onError,
+      "语音加载失败，请检查网络后重试"
+    );
   }
 
   function unlockAudioPlayback() {
@@ -1537,6 +1766,10 @@
   }
 
   function stopSpeaking() {
+    spritePlaybackToken += 1;
+    clearInterval(spritePlaybackTimer);
+    spritePlaybackTimer = null;
+    if (spriteAudio) spriteAudio.pause();
     if (speechFallbackTimer) {
       clearTimeout(speechFallbackTimer);
       speechFallbackTimer = null;
@@ -1681,6 +1914,7 @@
   }
 
   function bindEvents() {
+    if (window.PHRASE_AUDIO_SPRITE?.url) getSpriteAudio();
     document.addEventListener("pointerdown", unlockAudioPlayback, { capture: true, once: true, passive: true });
     refs["learn-button"].addEventListener("click", startLearn);
     refs["review-button"].addEventListener("click", startReview);
@@ -1696,7 +1930,7 @@
     refs["avatar-button"].addEventListener("click", openSettings);
     refs["test-voice"].addEventListener("click", () => {
       unlockAudioPlayback();
-      speak("Hello. This is an English voice test.");
+      speak(cards[0]?.phrase || "Hello");
     });
 
     document.querySelectorAll("[data-nav]").forEach((button) => {
@@ -1894,9 +2128,37 @@
     refs["import-file"].addEventListener("change", () => importProgress(refs["import-file"].files[0]));
     refs["reset-progress"].addEventListener("click", resetProgress);
     refs["content-help"].addEventListener("click", () => showToast("短语按学习状态自动归档"));
+    refs["add-phrase-sentence"].addEventListener("input", () => {
+      clearTimeout(translationDebounceTimer);
+      if (!refs["add-phrase-sentence"].value.trim()) {
+        if (!translationManuallyEdited) refs["add-phrase-translation"].value = "";
+        setTranslationStatus("输入英文例句后自动生成中文翻译。");
+        return;
+      }
+      if (translationManuallyEdited && refs["add-phrase-translation"].value.trim()) {
+        setTranslationStatus("已保留你的手动翻译。");
+        return;
+      }
+      translationDebounceTimer = setTimeout(() => {
+        autoTranslateCurrentExample(false);
+      }, 750);
+    });
+    refs["add-phrase-translation"].addEventListener("input", () => {
+      translationManuallyEdited = true;
+      setTranslationStatus("已切换到手动翻译。");
+    });
+    refs["auto-translate-example"].addEventListener("click", () => {
+      autoTranslateCurrentExample(true);
+    });
     refs["add-phrase-form"].addEventListener("submit", (event) => {
       event.preventDefault();
-      addCustomPhrase();
+      addCustomPhrase().catch(() => {
+        refs["add-phrase-error"].textContent = "保存短语时发生错误，请重试。";
+        refs["add-phrase-error"].classList.remove("is-hidden");
+        addPhraseSubmitting = false;
+        refs["add-phrase-submit"].disabled = false;
+        refs["add-phrase-submit"].textContent = "保存到词库";
+      });
     });
     refs["close-add-phrase"].addEventListener("click", closeAddPhrase);
     refs["cancel-add-phrase"].addEventListener("click", closeAddPhrase);

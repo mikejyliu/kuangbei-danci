@@ -1,11 +1,13 @@
 "use strict";
 
-const CACHE_NAME = "phrase-context-v16";
+const CACHE_NAME = "phrase-context-v18";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./app.css",
   "./data.js",
+  "./voice-sprite.js",
+  "./voice-sprite.wav",
   "./examples.js",
   "./app.js",
   "./manifest.webmanifest",
