@@ -65,13 +65,10 @@
   let audioState = { ids: [], index: 0, playing: false };
   let activeAudio = null;
   let speechAudio = null;
-  let spriteAudio = null;
-  let localAudioLookup = null;
-  let spritePlaybackTimer = null;
-  let spritePlaybackToken = 0;
   let audioProbe = null;
   let mediaPlaybackUnlocked = false;
   let speechFallbackTimer = null;
+  let speechPlaybackToken = 0;
   let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
   let translationDebounceTimer = null;
@@ -434,6 +431,9 @@
   }
 
   function showScreen(id) {
+    if (id !== "audio-screen" && visibleScreen() === "audio-screen") {
+      stopAudioPlayback();
+    }
     screenIds.forEach((screenId) => {
       refs[screenId]?.classList.toggle("is-hidden", screenId !== id);
     });
@@ -1168,7 +1168,10 @@
         <button type="button" data-detail-tab="related">相关</button>
         <button type="button" data-detail-tab="note">笔记</button>
       </div>
-      <div class="detail-panel" id="detail-panel"></div>`;
+      <div class="detail-panel" id="detail-panel"></div>
+      ${card.custom && detailState.mode !== "session"
+        ? '<button class="delete-phrase-button" type="button" data-delete-phrase>删除此短语</button>'
+        : ""}`;
     renderDetailPanel("usage");
     refs["detail-content"].querySelector("[data-detail-speak]")?.addEventListener("click", () => speak(card.phrase));
     refs["detail-content"].querySelectorAll("[data-open-example]").forEach((button) => {
@@ -1182,7 +1185,16 @@
         renderDetailPanel(button.dataset.detailTab);
       });
     });
-    if (state.settings.autoSpeak) setTimeout(() => speak(card.phrase), 260);
+    refs["detail-content"].querySelector("[data-delete-phrase]")?.addEventListener("click", () => {
+      deleteCustomPhrase(card.id);
+    });
+    if (state.settings.autoSpeak) {
+      setTimeout(() => {
+        if (detailState?.cardId === card.id && visibleScreen() === "detail-screen") {
+          speak(card.phrase);
+        }
+      }, 260);
+    }
   }
 
   function renderDetailPanel(tab) {
@@ -1206,6 +1218,57 @@
     } else {
       panel.innerHTML = `<p>${esc(card.meaning)}</p><p>固定表达：${esc(card.phrase)}</p>`;
     }
+  }
+
+  function deleteCustomPhrase(cardId) {
+    const card = cardMap.get(cardId);
+    if (!card?.custom) {
+      showToast("内置短语不能从这里删除");
+      return;
+    }
+    if (!window.confirm(`确定删除“${card.phrase}”吗？\n学习进度、笔记和每日队列中的记录也会一并删除，此操作无法撤销。`)) {
+      return;
+    }
+
+    const previousCustomCards = customCards;
+    customCards = customCards.filter((item) => item.id !== cardId);
+    if (!saveCustomCards()) {
+      customCards = previousCustomCards;
+      return;
+    }
+
+    stopAudioPlayback();
+    delete state.cards[cardId];
+    state.daily.newIds = state.daily.newIds.filter((id) => id !== cardId);
+    state.daily.completedIds = state.daily.completedIds.filter((id) => id !== cardId);
+    state.daily.reviewCompletedIds = state.daily.reviewCompletedIds.filter((id) => id !== cardId);
+    state.history = state.history.map((entry) => {
+      if (!Array.isArray(entry.cardIds) || !entry.cardIds.includes(cardId)) return entry;
+      entry.cardIds = entry.cardIds.filter((id) => id !== cardId);
+      entry.count = Math.max(0, entry.count - 1);
+      return entry;
+    });
+
+    if (
+      state.active?.totalCards?.includes(cardId)
+      || state.active?.currentEvent?.cardId === cardId
+      || state.active?.spelling?.currentId === cardId
+    ) {
+      state.active = null;
+    }
+
+    const returnScreen = detailState?.returnScreen || "library-screen";
+    libraryState.ids = libraryState.ids.filter((id) => id !== cardId);
+    detailState = null;
+    refreshCardIndex();
+    saveState();
+    renderHome();
+    renderContent();
+    renderProgress();
+    renderLibrary();
+    if (returnScreen === "home-screen") navigate("home-screen", false);
+    else navigate("library-screen", false);
+    showToast(`已删除：${card.phrase}`);
   }
 
   function nextFromDetail() {
@@ -1508,8 +1571,7 @@
 
   function toggleAudio() {
     if (audioState.playing) {
-      stopSpeaking();
-      audioState.playing = false;
+      stopAudioPlayback();
       renderAudio();
       return;
     }
@@ -1524,7 +1586,7 @@
   }
 
   function playNextAudioItem() {
-    if (!audioState.playing || !audioState.ids.length) return;
+    if (!audioState.playing || !audioState.ids.length || visibleScreen() !== "audio-screen") return;
     const card = cardMap.get(audioState.ids[audioState.index]);
     const stopOnFailure = () => {
       audioState.playing = false;
@@ -1537,35 +1599,19 @@
         audioState.index = (audioState.index + 1) % audioState.ids.length;
         renderAudio();
         setTimeout(() => {
-          if (audioState.playing) playNextAudioItem();
+          if (audioState.playing && visibleScreen() === "audio-screen") playNextAudioItem();
         }, 320);
       }, stopOnFailure);
     }, stopOnFailure);
   }
 
-  function getLocalAudioTrack(text) {
-    const spriteData = window.PHRASE_AUDIO_SPRITE;
-    if (!spriteData?.tracks) return null;
-    if (!localAudioLookup) {
-      localAudioLookup = new Map();
-      builtInCards.forEach((card) => {
-        const tracks = spriteData.tracks[card.id];
-        if (!tracks) return;
-        localAudioLookup.set(String(card.phrase).trim(), tracks.phrase);
-        localAudioLookup.set(String(card.sentence).trim(), tracks.sentence);
-      });
-    }
-    return localAudioLookup.get(String(text).trim()) || null;
-  }
-
   function speak(text, onEnd, onError) {
     stopSpeaking();
-    const localTrack = getLocalAudioTrack(text);
-    if (localTrack) {
-      playSpriteSegment(localTrack, onEnd, onError);
-      return;
-    }
-    const fallback = () => speakWithOnlineAudio(text, onEnd, onError);
+    const token = speechPlaybackToken;
+    const fallback = () => {
+      if (token !== speechPlaybackToken) return;
+      speakWithOnlineAudio(text, onEnd, onError, token);
+    };
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
       fallback();
       return;
@@ -1585,102 +1631,32 @@
     let started = false;
     let finished = false;
     speechFallbackTimer = setTimeout(() => {
+      if (token !== speechPlaybackToken) return;
       if (started || finished) return;
       window.speechSynthesis.cancel();
       fallback();
     }, 2200);
     utterance.onstart = () => {
+      if (token !== speechPlaybackToken) return;
       started = true;
       clearTimeout(speechFallbackTimer);
       speechFallbackTimer = null;
     };
     utterance.onend = () => {
+      if (token !== speechPlaybackToken) return;
       finished = true;
       clearTimeout(speechFallbackTimer);
       speechFallbackTimer = null;
       onEnd?.();
     };
     utterance.onerror = () => {
+      if (token !== speechPlaybackToken) return;
       finished = true;
       clearTimeout(speechFallbackTimer);
       speechFallbackTimer = null;
       fallback();
     };
     window.speechSynthesis.speak(utterance);
-  }
-
-  function getSpriteAudio() {
-    const spriteData = window.PHRASE_AUDIO_SPRITE;
-    if (!spriteData?.url) return null;
-    if (!spriteAudio) {
-      spriteAudio = document.createElement("audio");
-      spriteAudio.preload = "auto";
-      spriteAudio.playsInline = true;
-      spriteAudio.setAttribute("playsinline", "");
-      spriteAudio.setAttribute("aria-hidden", "true");
-      spriteAudio.style.display = "none";
-      spriteAudio.src = spriteData.url;
-      document.body.appendChild(spriteAudio);
-      spriteAudio.load();
-    }
-    return spriteAudio;
-  }
-
-  function playSpriteSegment(track, onEnd, onError) {
-    const audio = getSpriteAudio();
-    if (!audio || !Number.isFinite(track?.start) || !Number.isFinite(track?.end)) {
-      showToast("本地发音索引缺失");
-      if (onError) onError();
-      else onEnd?.();
-      return;
-    }
-    const token = ++spritePlaybackToken;
-    clearInterval(spritePlaybackTimer);
-    audio.pause();
-    const finish = () => {
-      if (token !== spritePlaybackToken) return;
-      clearInterval(spritePlaybackTimer);
-      spritePlaybackTimer = null;
-      audio.pause();
-      onEnd?.();
-    };
-    const fail = () => {
-      if (token !== spritePlaybackToken) return;
-      clearInterval(spritePlaybackTimer);
-      spritePlaybackTimer = null;
-      audio.pause();
-      showToast("本地发音加载失败，请刷新后重试");
-      if (onError) onError();
-      else onEnd?.();
-    };
-    audio.onerror = fail;
-    spritePlaybackTimer = setInterval(() => {
-      if (token !== spritePlaybackToken) return;
-      if (audio.currentTime >= track.end - 0.035) finish();
-    }, 30);
-    const beginPlayback = () => {
-      if (token !== spritePlaybackToken) return;
-      try {
-        audio.currentTime = track.start;
-      } catch (_) {}
-      const playRequest = audio.play();
-      if (!playRequest?.catch) return;
-      playRequest.catch(() => {
-        if (token !== spritePlaybackToken) return;
-        clearInterval(spritePlaybackTimer);
-        spritePlaybackTimer = null;
-        mediaPlaybackUnlocked = false;
-        showToast("语音被浏览器拦截。请直接点击“播放”或“测试发音”");
-        if (onError) onError();
-        else onEnd?.();
-      });
-    };
-    if (audio.readyState >= 1) {
-      beginPlayback();
-    } else {
-      audio.addEventListener("loadedmetadata", beginPlayback, { once: true });
-      audio.load();
-    }
   }
 
   function getSpeechAudio() {
@@ -1696,7 +1672,8 @@
     return speechAudio;
   }
 
-  function playSpeechAudio(url, onEnd, onError, loadErrorMessage) {
+  function playSpeechAudio(url, onEnd, onError, loadErrorMessage, token = speechPlaybackToken) {
+    if (token !== speechPlaybackToken) return;
     try {
       const audio = getSpeechAudio();
       audio.pause();
@@ -1704,11 +1681,13 @@
       audio.onerror = null;
       activeAudio = audio;
       activeAudio.onended = () => {
-        activeAudio = null;
+        if (token !== speechPlaybackToken) return;
+        if (activeAudio === audio) activeAudio = null;
         onEnd?.();
       };
       activeAudio.onerror = () => {
-        activeAudio = null;
+        if (token !== speechPlaybackToken) return;
+        if (activeAudio === audio) activeAudio = null;
         showToast(loadErrorMessage);
         if (onError) onError();
         else onEnd?.();
@@ -1718,7 +1697,8 @@
       const playRequest = activeAudio.play();
       if (playRequest?.catch) {
         playRequest.catch(() => {
-          activeAudio = null;
+          if (token !== speechPlaybackToken) return;
+          if (activeAudio === audio) activeAudio = null;
           mediaPlaybackUnlocked = false;
           showToast("语音被浏览器拦截。请允许本站播放声音，再到设置中点“测试发音”");
           if (onError) onError();
@@ -1732,12 +1712,13 @@
     }
   }
 
-  function speakWithOnlineAudio(text, onEnd, onError) {
+  function speakWithOnlineAudio(text, onEnd, onError, token) {
     playSpeechAudio(
       `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(text)}&type=2`,
       onEnd,
       onError,
-      "语音加载失败，请检查网络后重试"
+      "语音加载失败，请检查网络后重试",
+      token
     );
   }
 
@@ -1766,19 +1747,25 @@
   }
 
   function stopSpeaking() {
-    spritePlaybackToken += 1;
-    clearInterval(spritePlaybackTimer);
-    spritePlaybackTimer = null;
-    if (spriteAudio) spriteAudio.pause();
+    speechPlaybackToken += 1;
     if (speechFallbackTimer) {
       clearTimeout(speechFallbackTimer);
       speechFallbackTimer = null;
     }
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     if (activeAudio) {
-      activeAudio.pause();
+      const audio = activeAudio;
       activeAudio = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
     }
+  }
+
+  function stopAudioPlayback() {
+    audioState.playing = false;
+    stopSpeaking();
+    if (refs["audio-play"]) refs["audio-play"].textContent = "播放";
   }
 
   function exportProgress() {
@@ -1914,7 +1901,6 @@
   }
 
   function bindEvents() {
-    if (window.PHRASE_AUDIO_SPRITE?.url) getSpriteAudio();
     document.addEventListener("pointerdown", unlockAudioPlayback, { capture: true, once: true, passive: true });
     refs["learn-button"].addEventListener("click", startLearn);
     refs["review-button"].addEventListener("click", startReview);
