@@ -1150,7 +1150,13 @@
     refs["spelling-feedback"].classList.add("is-hidden");
     refs["spelling-input"].disabled = false;
     refs["spelling-dots"].replaceChildren();
-    sp.roundIds.forEach((id, index) => {
+    const visibleDotCount = Math.min(sp.roundIds.length, 11);
+    const dotWindowStart = Math.max(
+      0,
+      Math.min(sp.index - Math.floor(visibleDotCount / 2), sp.roundIds.length - visibleDotCount)
+    );
+    sp.roundIds.slice(dotWindowStart, dotWindowStart + visibleDotCount).forEach((id, offset) => {
+      const index = dotWindowStart + offset;
       const dot = document.createElement("i");
       if (sp.completedRoundIds.includes(id)) dot.className = "done";
       else if (index === sp.index) dot.className = "current";
@@ -1405,14 +1411,10 @@
     }
 
     const voices = window.speechSynthesis.getVoices();
-    if (!voices.length) {
-      fallback();
-      return;
-    }
-
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "en-US";
     utterance.rate = 0.86;
+    utterance.volume = 1;
     const voice = voices.find((item) => /^en[-_]US/i.test(item.lang)) || voices.find((item) => /^en[-_]/i.test(item.lang));
     if (voice) utterance.voice = voice;
     let started = false;
@@ -1421,7 +1423,7 @@
       if (started || finished) return;
       window.speechSynthesis.cancel();
       fallback();
-    }, 1200);
+    }, 2200);
     utterance.onstart = () => {
       started = true;
       clearTimeout(speechFallbackTimer);

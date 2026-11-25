@@ -1500,7 +1500,11 @@ svg {
 }
 
 .spelling-header {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) 44px;
   width: min(100%, 700px);
+  align-items: center;
+  gap: 8px;
   margin: 0 auto;
 }
 
@@ -1512,13 +1516,15 @@ svg {
 
 .spelling-dots {
   display: flex;
-  flex: 1;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   gap: 5px;
+  overflow: hidden;
 }
 
 .spelling-dots i {
+  flex: 0 0 auto;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -1527,6 +1533,10 @@ svg {
 
 .spelling-dots i.done { background: #39b68c; }
 .spelling-dots i.current { background: #ff6b1a; }
+
+#spelling-close {
+  justify-self: end;
+}
 
 .spelling-stage {
   position: relative;
