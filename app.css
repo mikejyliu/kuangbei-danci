@@ -225,7 +225,7 @@ svg {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
-  margin-bottom: 87px;
+  margin-bottom: 79px;
 }
 
 .home-entry {
@@ -281,7 +281,8 @@ svg {
   z-index: 8;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  padding: 4px 10px;
+  gap: clamp(20px, 9vw, 64px);
+  padding: 4px 4px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -290,6 +291,7 @@ svg {
 }
 
 .bottom-nav button {
+  position: relative;
   display: grid;
   min-height: 49px;
   place-items: center;
@@ -299,6 +301,18 @@ svg {
   background: transparent;
   color: #11191d;
   filter: drop-shadow(0 1px 1px rgba(255,255,255,.32));
+  transition: color .2s ease, filter .2s ease;
+}
+
+.home-screen[data-scene-ink="light"] .bottom-nav button {
+  color: #f7f8f8;
+  filter:
+    drop-shadow(0 1px 2px rgba(0,0,0,.85))
+    drop-shadow(0 0 7px rgba(0,0,0,.55));
+}
+
+.home-screen[data-scene-ink="light"] .bottom-nav span {
+  text-shadow: 0 1px 4px rgba(0,0,0,.8);
 }
 
 .bottom-nav svg {
