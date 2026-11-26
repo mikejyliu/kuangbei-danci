@@ -260,6 +260,7 @@
         </button>
         <span class="session-count" id="detail-count">0/5</span>
         <div class="session-tools">
+          <button type="button" id="detail-previous-step" aria-label="返回上一步">↶</button>
           <button type="button" id="detail-favorite" aria-label="收藏">☆</button>
           <button type="button" id="detail-spell-toggle" aria-label="拼写练习">abc</button>
           <button type="button" id="detail-mastered" aria-label="标熟">熟</button>
@@ -273,12 +274,13 @@
 
     <section class="screen spelling-screen is-hidden" id="spelling-screen">
       <header class="spelling-header">
+        <button class="plain-icon-button light" type="button" id="spelling-step-back" aria-label="返回上一步">↶</button>
         <span id="spelling-progress">1/5</span>
         <div class="spelling-dots" id="spelling-dots"></div>
         <button class="plain-icon-button light" type="button" id="spelling-close" aria-label="退出">×</button>
       </header>
       <div class="spelling-stage">
-        <p class="spelling-mode-label" id="spelling-round-label">第一轮 · 一次性拼写</p>
+        <p class="spelling-mode-label" id="spelling-round-label">第一轮 · 写完后点击勾或按回车确认</p>
         <div class="spelling-input-wrap">
           <input id="spelling-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="输入英文短语">
           <div class="spelling-attempt" id="spelling-attempt" aria-live="polite"></div>
@@ -303,6 +305,7 @@
     </section>
 
     <section class="screen summary-screen is-hidden" id="summary-screen">
+      <button class="plain-icon-button light summary-step-back" type="button" id="summary-step-back" aria-label="返回上一步">↶</button>
       <div class="summary-mark">
         <svg viewBox="0 0 80 80"><path d="m19 42 14 14 29-34"/></svg>
       </div>

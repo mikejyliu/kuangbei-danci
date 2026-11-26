@@ -218,7 +218,8 @@
       history: [],
       active: null,
       suspendedActive: null,
-      directSpellingReturn: null
+      directSpellingReturn: null,
+      summaryReturnCardId: null
     };
   }
 
@@ -336,6 +337,9 @@
     }
     if (value.directSpellingReturn && typeof value.directSpellingReturn === "object") {
       base.directSpellingReturn = value.directSpellingReturn;
+    }
+    if (cardMap.has(value.summaryReturnCardId)) {
+      base.summaryReturnCardId = value.summaryReturnCardId;
     }
     return base;
   }
@@ -1211,6 +1215,7 @@
       totalCards: ids.slice(),
       events: shuffle(ids).map((cardId) => ({ cardId, stage: 1 })),
       detailHistory: [],
+      lastQuizEvent: null,
       currentEvent: null,
       stageCompleted: [],
       completedStageIds: [],
@@ -1242,7 +1247,20 @@
       const record = cardRecord(id);
       return !record.learnedDate && !record.mastered;
     });
-    startNewSession("learn", ids);
+    if (ids.length) {
+      startNewSession("learn", ids);
+      return;
+    }
+    const earlyIds = chooseDailyNew();
+    if (!earlyIds.length) {
+      showToast("没有可提前学习的新短语");
+      return;
+    }
+    if (!window.confirm(`今日目标已完成。是否提前学习明天的 ${earlyIds.length} 条新词？`)) {
+      showToast("已保留到明天");
+      return;
+    }
+    startNewSession("learn", earlyIds);
   }
 
   function startReview() {
@@ -1276,10 +1294,22 @@
       if (active.completedStageIds.length >= active.totalCards.length) {
         beginSpelling();
       } else {
-        showToast("学习队列已结束");
-        finishToHome(false);
+        const unfinishedIds = active.totalCards.filter(
+          (id) => !active.completedStageIds.includes(id) && cardMap.has(id)
+        );
+        if (unfinishedIds.length) {
+          active.events = unfinishedIds.map((cardId) => ({ cardId, stage: 1 }));
+          showToast("已重新加入未完成短语，继续学习");
+        } else if (active.totalCards.length) {
+          beginSpelling();
+        } else {
+          state.active = null;
+          saveState();
+          finishToHome(false);
+          return;
+        }
       }
-      return;
+      if (active.completedStageIds.length >= active.totalCards.length) return;
     }
     active.currentEvent = active.events.shift();
     active.phase = "quiz";
@@ -1301,6 +1331,7 @@
     if (!active?.currentEvent) return;
     const event = active.currentEvent;
     const card = cardMap.get(event.cardId);
+    active.lastQuizEvent = { cardId: event.cardId, stage: event.stage };
     syncCardStateButtons("quiz", card);
     const currentIndex = active.events.length
       ? active.totalCards.length - Math.min(active.events.length, active.totalCards.length)
@@ -1449,9 +1480,7 @@
       active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
     }
 
-    if (record.mastered) {
-      if (!active.completedStageIds.includes(card.id)) active.completedStageIds.push(card.id);
-    } else if (correct && stage < 3) {
+    if (correct && stage < 3) {
       insertEventWithGap({ cardId: card.id, stage: stage + 1 });
     } else if (!correct) {
       insertEventWithGap({ cardId: card.id, stage: 1 });
@@ -1654,6 +1683,13 @@
       return;
     }
     if (!active.events.length && active.completedStageIds.length >= active.totalCards.length) {
+      if (active.spelling?.currentId) {
+        active.phase = "spelling";
+        saveState();
+        navigate("spelling-screen", false);
+        renderSpelling();
+        return;
+      }
       beginSpelling();
       return;
     }
@@ -1702,7 +1738,7 @@
     if (!sp?.currentId) return;
     const card = cardMap.get(sp.currentId);
     refs["spelling-progress"].textContent = `${sp.index + 1}/${sp.roundIds.length}`;
-    refs["spelling-round-label"].textContent = `第 ${sp.round || 1} 轮 · 写完后点击勾确认`;
+    refs["spelling-round-label"].textContent = `第 ${sp.round || 1} 轮 · 写完后点击勾或按回车确认`;
     refs["spelling-meaning"].textContent = card.meaning;
     refs["spelling-input"].value = "";
     refs["spelling-feedback"].classList.add("is-hidden");
@@ -1804,18 +1840,11 @@
     const active = state.active;
     const sp = active?.spelling;
     if (!sp?.currentId || refs["spelling-screen"].classList.contains("is-hidden")) return;
-    const card = cardMap.get(sp.currentId);
-    const value = refs["spelling-input"].value;
-    const correct = Boolean(value.trim()) && normalizeSpelling(value) === normalizeSpelling(card.phrase);
-    if (refs["spelling-screen"].classList.contains("show-diff")) {
-      renderSpellingComparison(value, card.phrase);
-    }
-    refs["spelling-submit"].classList.toggle("is-ready", correct);
-    if (!refs["spelling-screen"].classList.contains("show-diff")) {
-      refs["spelling-round-label"].textContent = correct
-        ? "拼写正确 · 点击右下角勾确认"
-        : `第 ${sp.round || 1} 轮 · 写完后点击勾确认`;
-    }
+    refs["spelling-screen"].classList.remove("show-diff");
+    refs["spelling-feedback"].classList.add("is-hidden");
+    refs["spelling-attempt"].replaceChildren();
+    refs["spelling-submit"].classList.remove("is-ready");
+    refs["spelling-round-label"].textContent = `第 ${sp.round || 1} 轮 · 写完后点击勾或按回车确认`;
   }
 
   function submitSpelling() {
@@ -1836,7 +1865,6 @@
       }
       sp.mistake = true;
       renderSpellingComparison(input, card.phrase);
-      refs["spelling-submit"].classList.remove("is-ready");
       refs["spelling-input"].focus();
       saveState();
       return;
@@ -1899,6 +1927,10 @@
       count: active.totalCards.length,
       accuracy: active.attempts ? Math.round((active.correctAttempts / active.attempts) * 100) : 0
     };
+    state.summaryReturnCardId = active.detailCardId
+      || active.spelling?.currentId
+      || active.totalCards[active.totalCards.length - 1]
+      || null;
     recordSessionHistory(active, true);
     state.active = null;
     saveState();
@@ -2269,9 +2301,6 @@
     record.mastered = !record.mastered;
     if (record.mastered) {
       state.daily.newIds = state.daily.newIds.filter((id) => id !== cardId);
-      if (state.active?.events) {
-        state.active.events = state.active.events.filter((event) => event?.cardId !== cardId);
-      }
     }
     saveState();
     const card = cardMap.get(cardId);
@@ -2301,6 +2330,55 @@
     saveState();
     renderDetail();
     navigate("detail-screen", false);
+  }
+
+  function returnToPreviousLearningStep() {
+    const screen = visibleScreen();
+    if (screen === "spelling-screen" && state.active?.type === "direct-spell") {
+      restoreAfterDirectSpelling(false);
+      return;
+    }
+    if (screen === "spelling-screen" && state.active?.spelling) {
+      const active = state.active;
+      const cardId = active.detailCardId || active.spelling.currentId;
+      if (!cardMap.has(cardId)) return;
+      active.phase = "detail";
+      active.detailCardId = cardId;
+      detailState = { cardId, mode: "session", returnScreen: "quiz-screen" };
+      saveState();
+      renderDetail();
+      navigate("detail-screen", false);
+      return;
+    }
+    if (screen === "detail-screen" && state.active?.lastQuizEvent) {
+      const active = state.active;
+      active.currentEvent = { ...active.lastQuizEvent };
+      active.phase = "quiz";
+      active.pendingOutcome = null;
+      active.currentOptions = null;
+      saveState();
+      renderQuiz();
+      navigate("quiz-screen", false);
+      return;
+    }
+    if (screen === "detail-screen" && detailState) {
+      const target = detailState.returnScreen || "library-screen";
+      if (target === "home-screen") renderHome();
+      else renderLibrary();
+      navigate(target, false);
+      return;
+    }
+    if (screen === "summary-screen" && cardMap.has(state.summaryReturnCardId)) {
+      detailState = { cardId: state.summaryReturnCardId, mode: "view", returnScreen: "home-screen" };
+      renderDetail();
+      navigate("detail-screen", false);
+      return;
+    }
+    if (screen === "quiz-screen") {
+      openPreviousDetail();
+      return;
+    }
+    showToast("当前已经是最早一步");
   }
 
   function startDirectSpelling(cardId) {
@@ -2459,6 +2537,7 @@
     refs["spelling-close"].addEventListener("click", leaveSession);
     refs["next-from-detail"].addEventListener("click", nextFromDetail);
     refs["detail-favorite"].addEventListener("click", toggleFavorite);
+    refs["detail-previous-step"].addEventListener("click", returnToPreviousLearningStep);
     refs["detail-mastered"].addEventListener("click", () => {
       if (detailState) toggleMasteredForCard(detailState.cardId);
     });
@@ -2474,6 +2553,7 @@
       const cardId = state.active?.currentEvent?.cardId || state.active?.detailCardId;
       if (cardId) toggleMasteredForCard(cardId);
     });
+    refs["spelling-step-back"].addEventListener("click", returnToPreviousLearningStep);
     refs["quiz-screen"].querySelectorAll("[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
         const active = state.active;
@@ -2490,7 +2570,7 @@
     refs["spelling-input"].addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        refs["spelling-input"].blur();
+        submitSpelling();
       }
     });
     refs["spelling-clear"].addEventListener("click", () => {
@@ -2500,7 +2580,7 @@
       refs["spelling-screen"].classList.remove("show-diff");
       refs["spelling-submit"].classList.remove("is-ready");
       const sp = state.active?.spelling;
-      refs["spelling-round-label"].textContent = `第 ${sp?.round || 1} 轮 · 写完后点击勾确认`;
+      refs["spelling-round-label"].textContent = `第 ${sp?.round || 1} 轮 · 写完后点击勾或按回车确认`;
       refs["spelling-input"].focus();
     });
     refs["spelling-hint"].addEventListener("click", () => {
@@ -2513,6 +2593,7 @@
       renderHome();
       navigate("home-screen", false);
     });
+    refs["summary-step-back"].addEventListener("click", returnToPreviousLearningStep);
     refs["summary-again"].addEventListener("click", () => {
       if (dueCards().length) startReview();
       else startNewSession("practice", learnedCards().slice(0, 10).map((card) => card.id));
