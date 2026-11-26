@@ -81,6 +81,8 @@
   let backupTimer = null;
   const translationCache = new Map();
   const exampleGenerationCache = new Map();
+  const bottomNavToneCache = new Map();
+  let bottomNavToneToken = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -644,6 +646,67 @@
     refs["home-screen"].dataset.sceneInk = scene.ink;
     refs["featured-phrase"].textContent = scene.title;
     refs["featured-word"].setAttribute("aria-label", `${scene.title}，${scene.meaning}。点击朗读。`);
+    updateBottomNavTone(scene);
+  }
+
+  function updateBottomNavTone(scene) {
+    const token = ++bottomNavToneToken;
+    const fallbackTone = scene.ink === "light" ? "light" : "dark";
+    const cachedTone = bottomNavToneCache.get(scene.file);
+    refs["home-screen"].dataset.navTone = cachedTone || fallbackTone;
+    if (cachedTone) return;
+
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const viewportWidth = Math.max(1, window.innerWidth);
+        const viewportHeight = Math.max(1, window.innerHeight);
+        const scale = Math.max(
+          viewportWidth / image.naturalWidth,
+          viewportHeight / image.naturalHeight
+        );
+        const renderedWidth = image.naturalWidth * scale;
+        const renderedHeight = image.naturalHeight * scale;
+        const bandTop = Math.max(0, viewportHeight - 125);
+        const bandBottom = Math.max(bandTop + 1, viewportHeight - 18);
+        const sourceX = (renderedWidth - viewportWidth) / 2 / scale;
+        const sourceY = ((renderedHeight - viewportHeight) / 2 + bandTop) / scale;
+        const sourceWidth = viewportWidth / scale;
+        const sourceHeight = (bandBottom - bandTop) / scale;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = 32;
+        canvas.height = 12;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        if (!context) return;
+        context.drawImage(
+          image,
+          sourceX,
+          sourceY,
+          sourceWidth,
+          sourceHeight,
+          0,
+          0,
+          canvas.width,
+          canvas.height
+        );
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        let luminance = 0;
+        let samples = 0;
+        for (let index = 0; index < pixels.length; index += 4) {
+          luminance += (
+            pixels[index] * 0.2126
+            + pixels[index + 1] * 0.7152
+            + pixels[index + 2] * 0.0722
+          ) / 255;
+          samples += 1;
+        }
+        const tone = luminance / Math.max(1, samples) < 0.5 ? "light" : "dark";
+        bottomNavToneCache.set(scene.file, tone);
+        if (token === bottomNavToneToken) refs["home-screen"].dataset.navTone = tone;
+      } catch (_) {}
+    };
+    image.src = scene.file;
   }
 
   function renderHome() {

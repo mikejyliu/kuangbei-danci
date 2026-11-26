@@ -291,25 +291,26 @@ svg {
 }
 
 .bottom-nav button {
-  position: relative;
   display: grid;
   min-height: 49px;
   place-items: center;
   gap: 2px;
-  padding: 5px 14px;
-  border: 1px solid rgba(255,255,255,.2);
-  border-radius: 16px;
-  background: rgba(241,246,247,.28);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.2);
-  backdrop-filter: blur(13px) saturate(.9);
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
   color: #11191d;
-  filter: none;
+  filter: drop-shadow(0 1px 2px rgba(255,255,255,.72));
+  text-shadow: 0 1px 2px rgba(255,255,255,.68);
   transition: color .2s ease, filter .2s ease;
 }
 
-.home-screen[data-scene-ink="light"] .bottom-nav button {
-  color: #11191d;
-  filter: none;
+.home-screen[data-nav-tone="light"] .bottom-nav button {
+  color: #fff;
+  filter: drop-shadow(0 1px 3px rgba(0,0,0,.78));
+  text-shadow: 0 1px 3px rgba(0,0,0,.72);
 }
 
 .bottom-nav svg {
