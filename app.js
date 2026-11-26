@@ -9,6 +9,9 @@
   const OLD_STORAGE_KEY = "phrase-context-progress-v1";
   const CUSTOM_CARDS_KEY = "phrase-context-custom-cards-v1";
   const DELETED_CARD_IDS_KEY = "phrase-context-deleted-card-ids-v1";
+  const BACKUP_DB_NAME = "phrase-context-backup-v1";
+  const BACKUP_STORE_NAME = "snapshots";
+  const BACKUP_KEY = "latest";
   const DAY_MS = 24 * 60 * 60 * 1000;
   const DEFAULT_DAILY_NEW = 5;
   const GAP_MIN = 3;
@@ -73,6 +76,8 @@
   let translationController = null;
   let translationManuallyEdited = false;
   let addPhraseSubmitting = false;
+  let backupDbPromise = null;
+  let backupTimer = null;
   const translationCache = new Map();
   const exampleGenerationCache = new Map();
 
@@ -110,6 +115,7 @@
   function saveDeletedCardIds() {
     try {
       localStorage.setItem(DELETED_CARD_IDS_KEY, JSON.stringify([...deletedCardIds]));
+      scheduleBackupSnapshot();
       return true;
     } catch (_) {
       showToast("无法保存短语库更改，请检查浏览器存储权限");
@@ -148,6 +154,7 @@
   function saveCustomCards() {
     try {
       localStorage.setItem(CUSTOM_CARDS_KEY, JSON.stringify(customCards));
+      scheduleBackupSnapshot();
       return true;
     } catch (_) {
       showToast("无法保存短语，请检查浏览器存储权限");
@@ -209,7 +216,9 @@
         dailyNew: DEFAULT_DAILY_NEW
       },
       history: [],
-      active: null
+      active: null,
+      suspendedActive: null,
+      directSpellingReturn: null
     };
   }
 
@@ -245,6 +254,7 @@
             lastSeen: Number(record.lastSeen) || 0,
             learnedDate: Number(record.level) > 0 ? todayKey() : null,
             favorite: false,
+            mastered: false,
             note: ""
           };
         });
@@ -292,13 +302,16 @@
         lastSeen: safeInt(item.lastSeen),
         learnedDate: typeof item.learnedDate === "string" ? item.learnedDate : null,
         favorite: Boolean(item.favorite),
+        mastered: Boolean(item.mastered),
         note: typeof item.note === "string" ? item.note : ""
       };
     });
     const daily = value.daily && typeof value.daily === "object" ? value.daily : {};
     base.daily = {
       date: typeof daily.date === "string" ? daily.date : todayKey(),
-      newIds: Array.isArray(daily.newIds) ? daily.newIds.filter((id) => cardMap.has(id)) : [],
+      newIds: Array.isArray(daily.newIds)
+        ? daily.newIds.filter((id) => cardMap.has(id) && !base.cards[id]?.mastered)
+        : [],
       completedIds: Array.isArray(daily.completedIds) ? daily.completedIds.filter((id) => cardMap.has(id)) : [],
       reviewCompletedIds: Array.isArray(daily.reviewCompletedIds) ? daily.reviewCompletedIds.filter((id) => cardMap.has(id)) : [],
       answered: safeInt(daily.answered),
@@ -306,7 +319,23 @@
       studyMs: safeInt(daily.studyMs)
     };
     if (value.active && typeof value.active === "object") {
-      base.active = value.active;
+      base.active = {
+        ...value.active,
+        detailHistory: Array.isArray(value.active.detailHistory)
+          ? value.active.detailHistory.filter((id) => cardMap.has(id))
+          : []
+      };
+    }
+    if (value.suspendedActive && typeof value.suspendedActive === "object") {
+      base.suspendedActive = {
+        ...value.suspendedActive,
+        detailHistory: Array.isArray(value.suspendedActive.detailHistory)
+          ? value.suspendedActive.detailHistory.filter((id) => cardMap.has(id))
+          : []
+      };
+    }
+    if (value.directSpellingReturn && typeof value.directSpellingReturn === "object") {
+      base.directSpellingReturn = value.directSpellingReturn;
     }
     return base;
   }
@@ -321,12 +350,103 @@
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
   }
 
+  function openBackupDb() {
+    if (!("indexedDB" in window)) return Promise.resolve(null);
+    if (!backupDbPromise) {
+      backupDbPromise = new Promise((resolve) => {
+        try {
+          const request = indexedDB.open(BACKUP_DB_NAME, 1);
+          request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains(BACKUP_STORE_NAME)) {
+              request.result.createObjectStore(BACKUP_STORE_NAME);
+            }
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => resolve(null);
+          request.onblocked = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+    return backupDbPromise;
+  }
+
+  async function saveBackupSnapshotNow() {
+    const db = await openBackupDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(BACKUP_STORE_NAME, "readwrite");
+        transaction.objectStore(BACKUP_STORE_NAME).put({
+          state,
+          customCards,
+          deletedCardIds: [...deletedCardIds],
+          savedAt: Date.now()
+        }, BACKUP_KEY);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => resolve();
+        transaction.onabort = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  function scheduleBackupSnapshot() {
+    clearTimeout(backupTimer);
+    backupTimer = setTimeout(() => {
+      backupTimer = null;
+      saveBackupSnapshotNow().catch(() => {});
+    }, 220);
+  }
+
+  async function hydrateStateFromBackupIfNeeded() {
+    try {
+      if (localStorage.getItem(STORAGE_KEY)) return false;
+      const db = await openBackupDb();
+      if (!db) return false;
+      const snapshot = await new Promise((resolve) => {
+        try {
+          const request = db.transaction(BACKUP_STORE_NAME, "readonly")
+            .objectStore(BACKUP_STORE_NAME)
+            .get(BACKUP_KEY);
+          request.onsuccess = () => resolve(request.result || null);
+          request.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      if (!snapshot?.state) return false;
+      if (Array.isArray(snapshot.customCards)) {
+        customCards = snapshot.customCards
+          .filter((card) => card && card.id && card.phrase && card.meaning)
+          .map((card) => normalizeCustomCard(card));
+        localStorage.setItem(CUSTOM_CARDS_KEY, JSON.stringify(customCards));
+      }
+      deletedCardIds = new Set(
+        Array.isArray(snapshot.deletedCardIds) ? snapshot.deletedCardIds.map(String) : []
+      );
+      localStorage.setItem(DELETED_CARD_IDS_KEY, JSON.stringify([...deletedCardIds]));
+      refreshCardIndex();
+      state = normalizeState(snapshot.state);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function saveState() {
+    let saved = true;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {
+      saved = false;
       showToast("无法保存进度，请检查浏览器存储权限");
     }
+    scheduleBackupSnapshot();
+    return saved;
   }
 
   function todayKey(date) {
@@ -367,6 +487,7 @@
         lastSeen: 0,
         learnedDate: null,
         favorite: false,
+        mastered: false,
         note: ""
       };
     }
@@ -379,16 +500,25 @@
 
   function dueCards() {
     const now = Date.now();
-    return learnedCards().filter((card) => cardRecord(card.id).due <= now);
+    return learnedCards().filter((card) => {
+      const record = cardRecord(card.id);
+      return !record.mastered && record.due <= now;
+    });
   }
 
   function chooseDailyNew() {
-    const unseen = cards.filter((card) => !cardRecord(card.id).learnedDate);
+    const unseen = cards.filter((card) => {
+      const record = cardRecord(card.id);
+      return !record.learnedDate && !record.mastered;
+    });
     return shuffle(unseen).slice(0, dailyNewTarget()).map((card) => card.id);
   }
 
   function ensureDaily() {
     const today = todayKey();
+    state.daily.newIds = state.daily.newIds.filter(
+      (id) => cardMap.has(id) && !cardRecord(id).mastered
+    );
     if (state.daily.date !== today) {
       if (state.active && state.active.date !== today) state.active = null;
       const oldStreak = state.stats.streak;
@@ -513,7 +643,10 @@
 
   function renderHome() {
     ensureDaily();
-    const newRemaining = state.daily.newIds.filter((id) => !cardRecord(id).learnedDate);
+    const newRemaining = state.daily.newIds.filter((id) => {
+      const record = cardRecord(id);
+      return !record.learnedDate && !record.mastered;
+    });
     const due = dueCards();
     const learnActive = state.active?.type === "learn";
     const reviewActive = state.active?.type === "review";
@@ -632,9 +765,10 @@
     let ids = libraryState.ids.filter((id) => {
       const record = cardRecord(id);
       if (libraryState.filter === "new") return !record.learnedDate;
-      if (libraryState.filter === "reviewing") return Boolean(record.learnedDate) && record.level < 4;
-      if (libraryState.filter === "learned") return Boolean(record.learnedDate);
-      if (libraryState.filter === "mastered") return Boolean(record.favorite) || record.level >= 5;
+      if (libraryState.filter === "reviewing") return Boolean(record.learnedDate) && record.level < 4 && !record.mastered;
+      if (libraryState.filter === "learned") return Boolean(record.learnedDate) && !record.mastered;
+      if (libraryState.filter === "favorite") return Boolean(record.favorite);
+      if (libraryState.filter === "mastered") return Boolean(record.mastered);
       return true;
     });
     const query = libraryState.search.trim().toLowerCase();
@@ -661,7 +795,15 @@
       const button = document.createElement("button");
       button.className = "phrase-row";
       button.type = "button";
-      const status = record.favorite ? "已标熟" : record.level >= 4 ? "复习完成" : record.learnedDate ? "复习中" : "未学习";
+      const status = record.mastered
+        ? "已标熟"
+        : record.favorite
+          ? "已收藏"
+          : record.level >= 4
+            ? "复习完成"
+            : record.learnedDate
+              ? "复习中"
+              : "未学习";
       const phrase = document.createElement("strong");
       phrase.textContent = card.phrase;
       const meta = document.createElement("span");
@@ -1026,7 +1168,7 @@
       ...state.daily.completedIds,
       ...(state.active?.totalCards || [])
     ]);
-    let queue = state.daily.newIds.filter((id) => cardMap.has(id));
+    let queue = state.daily.newIds.filter((id) => cardMap.has(id) && !cardRecord(id).mastered);
     if (queue.length > target) {
       const protectedQueue = queue.filter((id) => protectedIds.has(id));
       const remainingSlots = Math.max(0, target - protectedQueue.length);
@@ -1036,7 +1178,10 @@
     if (queue.length < target) {
       const queued = new Set(queue);
       const unseen = shuffle(cards.filter((card) =>
-        !cardRecord(card.id).learnedDate && !queued.has(card.id) && !protectedIds.has(card.id)
+        !cardRecord(card.id).learnedDate
+        && !cardRecord(card.id).mastered
+        && !queued.has(card.id)
+        && !protectedIds.has(card.id)
       ));
       queue.push(...unseen.slice(0, target - queue.length).map((card) => card.id));
     }
@@ -1065,6 +1210,7 @@
       type,
       totalCards: ids.slice(),
       events: shuffle(ids).map((cardId) => ({ cardId, stage: 1 })),
+      detailHistory: [],
       currentEvent: null,
       stageCompleted: [],
       completedStageIds: [],
@@ -1078,6 +1224,8 @@
       startedAt: Date.now(),
       returnScreen: visibleScreen()
     };
+    state.suspendedActive = null;
+    state.directSpellingReturn = null;
     state.active = active;
     saveState();
     navigate("quiz-screen");
@@ -1090,7 +1238,10 @@
       return;
     }
     ensureDaily();
-    const ids = state.daily.newIds.filter((id) => !cardRecord(id).learnedDate);
+    const ids = state.daily.newIds.filter((id) => {
+      const record = cardRecord(id);
+      return !record.learnedDate && !record.mastered;
+    });
     startNewSession("learn", ids);
   }
 
@@ -1150,6 +1301,7 @@
     if (!active?.currentEvent) return;
     const event = active.currentEvent;
     const card = cardMap.get(event.cardId);
+    syncCardStateButtons("quiz", card);
     const currentIndex = active.events.length
       ? active.totalCards.length - Math.min(active.events.length, active.totalCards.length)
       : active.totalCards.length;
@@ -1239,10 +1391,10 @@
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
         <div class="quiz-phonetic"><button type="button" data-quiz-speak>美 ♪</button><span>短语读音</span></div>
         <p class="quiz-prompt">看例句，判断自己是否理解这句话。</p>
-        <div class="context-panel">
+        <button class="context-panel" type="button" data-play-sentence aria-label="播放例句">
           <p>${highlightText(card.sentence, card.target)}</p>
           <p class="translation-hint is-hidden" data-translation>${esc(card.translation)}</p>
-        </div>
+        </button>
         <button class="hint-button" type="button" data-hint aria-label="显示例句翻译">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M9 18h6M10 21h4"/>
@@ -1255,7 +1407,8 @@
           <button type="button" data-known="false">不认识<span>回到第一阶段</span></button>
         </div>
       </div>`;
-    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.sentence));
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.phrase));
+    refs["quiz-body"].querySelector("[data-play-sentence]")?.addEventListener("click", () => speak(card.sentence));
     refs["quiz-body"].querySelector("[data-hint]")?.addEventListener("click", () => {
       refs["quiz-body"].querySelector("[data-translation]")?.classList.remove("is-hidden");
       refs["quiz-body"].querySelector("[data-hint-caption]").textContent = "例句翻译已显示";
@@ -1296,7 +1449,9 @@
       active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
     }
 
-    if (correct && stage < 3) {
+    if (record.mastered) {
+      if (!active.completedStageIds.includes(card.id)) active.completedStageIds.push(card.id);
+    } else if (correct && stage < 3) {
       insertEventWithGap({ cardId: card.id, stage: stage + 1 });
     } else if (!correct) {
       insertEventWithGap({ cardId: card.id, stage: 1 });
@@ -1309,6 +1464,10 @@
     active.currentOptions = null;
     active.phase = "detail";
     active.detailCardId = card.id;
+    active.detailHistory = Array.isArray(active.detailHistory) ? active.detailHistory : [];
+    if (active.detailHistory[active.detailHistory.length - 1] !== card.id) {
+      active.detailHistory.push(card.id);
+    }
     detailState = { cardId: card.id, mode: "session", returnScreen: "quiz-screen" };
     saveState();
     renderDetail();
@@ -1325,13 +1484,16 @@
       ? `${Math.min(active.completedStageIds.length + 1, active.totalCards.length)}/${active.totalCards.length}`
       : "笔记";
     refs["detail-favorite"].textContent = record.favorite ? "★" : "☆";
+    refs["detail-mastered"].classList.toggle("is-active", Boolean(record.mastered));
+    refs["detail-mastered"].setAttribute("aria-pressed", String(Boolean(record.mastered)));
+    refs["detail-favorite"].setAttribute("aria-pressed", String(Boolean(record.favorite)));
     refs["next-from-detail"].textContent = detailState.mode === "session" ? "下一词" : "返回列表";
     refs["detail-content"].innerHTML = `
       <h1 class="detail-word">${esc(card.phrase)}</h1>
       <div class="detail-meta"><button type="button" data-detail-speak>美 ♪</button><span>短语发音</span></div>
       <p class="detail-meaning"><b>phr.</b><span>${esc(card.meaning)}</span></p>
       <section class="detail-examples" aria-label="例句">
-        <header class="detail-examples-header"><strong>例句</strong><span>${examples.length} 条 · 点击查看例句卡</span></header>
+        <header class="detail-examples-header"><strong>例句</strong><span>${examples.length} 条 · 点击播放并查看</span></header>
         ${examples.map((example, index) => `
           <button class="detail-example" type="button" data-open-example="${index}">
             <span class="detail-example-index">0${index + 1}</span>
@@ -1707,6 +1869,11 @@
   function completeSession() {
     const active = state.active;
     if (!active) return;
+    if (active.type === "direct-spell") {
+      accumulateStudyTime(active);
+      restoreAfterDirectSpelling(true);
+      return;
+    }
     accumulateStudyTime(active);
     const now = Date.now();
     if (active.type === "learn") {
@@ -1763,7 +1930,7 @@
     navigate("summary-screen", false);
   }
 
-  function openExample(card, index = 0) {
+  function openExample(card, index = 0, playAudio = true) {
     const examples = getCardExamples(card);
     const safeIndex = clamp(index, 0, examples.length - 1, 0);
     const example = examples[safeIndex];
@@ -1777,6 +1944,7 @@
     renderExampleDefinition(false);
     refs["example-index"].textContent = `${safeIndex + 1}/${examples.length}`;
     refs["example-backdrop"].classList.remove("is-hidden");
+    if (playAudio) speak(example.sentence);
   }
 
   function shiftExample(direction) {
@@ -2010,6 +2178,7 @@
     state = blankState();
     ensureDaily();
     saveState();
+    saveBackupSnapshotNow().catch(() => {});
     closeSettings();
     renderHome();
     renderContent();
@@ -2034,6 +2203,11 @@
   }
 
   function leaveSession() {
+    if (state.active?.type === "direct-spell") {
+      accumulateStudyTime(state.active);
+      restoreAfterDirectSpelling(false);
+      return;
+    }
     const returnScreen = state.active?.returnScreen || "home-screen";
     if (state.active) {
       accumulateStudyTime(state.active);
@@ -2060,10 +2234,115 @@
 
   function toggleFavorite() {
     if (!detailState) return;
-    const record = cardRecord(detailState.cardId);
+    toggleFavoriteForCard(detailState.cardId);
+  }
+
+  function syncCardStateButtons(scope, card) {
+    if (!card) return;
+    const record = cardRecord(card.id);
+    if (scope === "quiz") {
+      refs["quiz-favorite"].textContent = record.favorite ? "★" : "☆";
+      refs["quiz-favorite"].setAttribute("aria-pressed", String(Boolean(record.favorite)));
+      refs["quiz-mastered"].classList.toggle("is-active", Boolean(record.mastered));
+      refs["quiz-mastered"].setAttribute("aria-pressed", String(Boolean(record.mastered)));
+    } else if (scope === "detail") {
+      refs["detail-favorite"].textContent = record.favorite ? "★" : "☆";
+      refs["detail-favorite"].setAttribute("aria-pressed", String(Boolean(record.favorite)));
+      refs["detail-mastered"].classList.toggle("is-active", Boolean(record.mastered));
+      refs["detail-mastered"].setAttribute("aria-pressed", String(Boolean(record.mastered)));
+    }
+  }
+
+  function toggleFavoriteForCard(cardId) {
+    const record = cardRecord(cardId);
     record.favorite = !record.favorite;
-    refs["detail-favorite"].textContent = record.favorite ? "★" : "☆";
     saveState();
+    const card = cardMap.get(cardId);
+    syncCardStateButtons("quiz", card);
+    syncCardStateButtons("detail", card);
+    if (visibleScreen() === "library-screen") renderLibrary();
+    showToast(record.favorite ? "已收藏" : "已取消收藏");
+  }
+
+  function toggleMasteredForCard(cardId) {
+    const record = cardRecord(cardId);
+    record.mastered = !record.mastered;
+    if (record.mastered) {
+      state.daily.newIds = state.daily.newIds.filter((id) => id !== cardId);
+      if (state.active?.events) {
+        state.active.events = state.active.events.filter((event) => event?.cardId !== cardId);
+      }
+    }
+    saveState();
+    const card = cardMap.get(cardId);
+    syncCardStateButtons("quiz", card);
+    syncCardStateButtons("detail", card);
+    renderHome();
+    renderContent();
+    renderProgress();
+    if (visibleScreen() === "library-screen") renderLibrary();
+    showToast(record.mastered ? "已标熟 · 不再进入新学与复习" : "已取消标熟");
+  }
+
+  function openPreviousDetail() {
+    const active = state.active;
+    if (!active?.detailHistory?.length) {
+      showToast("还没有上一个短语详情");
+      return;
+    }
+    const cardId = active.detailHistory.pop();
+    if (!cardMap.has(cardId)) {
+      showToast("上一个短语已不在词库");
+      return;
+    }
+    active.phase = "detail";
+    active.detailCardId = cardId;
+    detailState = { cardId, mode: "session", returnScreen: "quiz-screen" };
+    saveState();
+    renderDetail();
+    navigate("detail-screen", false);
+  }
+
+  function startDirectSpelling(cardId) {
+    if (!cardMap.has(cardId)) return;
+    const returnScreen = visibleScreen();
+    state.suspendedActive = state.active ? JSON.parse(JSON.stringify(state.active)) : null;
+    state.directSpellingReturn = {
+      screen: returnScreen,
+      detailCardId: detailState?.cardId || null,
+      detailReturnScreen: detailState?.returnScreen || null
+    };
+    startSpellingOnly([cardId], "direct-spell", returnScreen);
+  }
+
+  function restoreAfterDirectSpelling(completed) {
+    const returnInfo = state.directSpellingReturn || {};
+    const suspended = state.suspendedActive;
+    state.suspendedActive = null;
+    state.directSpellingReturn = null;
+    state.active = suspended || null;
+    saveState();
+    if (suspended) {
+      resumeActive();
+    } else if (returnInfo.screen === "detail-screen" && cardMap.has(returnInfo.detailCardId)) {
+      detailState = {
+        cardId: returnInfo.detailCardId,
+        mode: "view",
+        returnScreen: returnInfo.detailReturnScreen || "library-screen"
+      };
+      renderDetail();
+      showScreen("detail-screen");
+    } else {
+      renderHome();
+      renderContent();
+      renderProgress();
+      const target = returnInfo.screen && returnInfo.screen !== "spelling-screen"
+        ? returnInfo.screen
+        : "home-screen";
+      renderScreen(target);
+      showScreen(target);
+    }
+    showToast(completed ? "拼写练习完成" : "已退出拼写练习");
   }
 
   function esc(value) {
@@ -2082,6 +2361,15 @@
   }
 
   function bindEvents() {
+    const persistCurrentProgress = () => {
+      if (state.active) accumulateStudyTime(state.active);
+      saveState();
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) persistCurrentProgress();
+    });
+    window.addEventListener("pagehide", persistCurrentProgress);
+
     refs["learn-button"].addEventListener("click", startLearn);
     refs["review-button"].addEventListener("click", startReview);
     refs["featured-word"].addEventListener("click", () => {
@@ -2171,21 +2459,28 @@
     refs["spelling-close"].addEventListener("click", leaveSession);
     refs["next-from-detail"].addEventListener("click", nextFromDetail);
     refs["detail-favorite"].addEventListener("click", toggleFavorite);
-    refs["detail-speak"].addEventListener("click", () => {
-      if (detailState) speak(cardMap.get(detailState.cardId).phrase);
+    refs["detail-mastered"].addEventListener("click", () => {
+      if (detailState) toggleMasteredForCard(detailState.cardId);
     });
-    refs["quiz-spell-toggle"].addEventListener("click", () => showToast("拼写模式会在三阶段学习后自动进入"));
+    refs["detail-spell-toggle"].addEventListener("click", () => {
+      if (detailState) startDirectSpelling(detailState.cardId);
+    });
+    refs["quiz-previous-detail"].addEventListener("click", openPreviousDetail);
+    refs["quiz-spell-toggle"].addEventListener("click", () => {
+      const cardId = state.active?.currentEvent?.cardId || state.active?.detailCardId;
+      if (cardId) startDirectSpelling(cardId);
+    });
+    refs["quiz-mastered"].addEventListener("click", () => {
+      const cardId = state.active?.currentEvent?.cardId || state.active?.detailCardId;
+      if (cardId) toggleMasteredForCard(cardId);
+    });
     refs["quiz-screen"].querySelectorAll("[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
         const active = state.active;
         if (!active?.currentEvent) return;
         const card = cardMap.get(active.currentEvent.cardId);
-        if (button.dataset.action === "speak") speak(card.phrase);
         if (button.dataset.action === "favorite") {
-          const record = cardRecord(card.id);
-          record.favorite = !record.favorite;
-          saveState();
-          showToast(record.favorite ? "已加入已标熟" : "已取消已标熟");
+          toggleFavoriteForCard(card.id);
         }
       });
     });
@@ -2270,6 +2565,11 @@
 
     refs["example-close"].addEventListener("click", closeExample);
     refs["example-collapse"].addEventListener("click", closeExample);
+    refs["example-sentence"].addEventListener("click", () => {
+      if (!exampleState) return;
+      const example = getCardExamples(exampleState.card)[exampleState.index];
+      if (example) speak(example.sentence);
+    });
     refs["example-backdrop"].addEventListener("click", (event) => {
       if (event.target === refs["example-backdrop"]) closeExample();
     });
@@ -2368,7 +2668,7 @@
     }, { passive: true });
   }
 
-  function startSpellingOnly(ids, type) {
+  function startSpellingOnly(ids, type, returnScreenOverride) {
     if (!ids.length) {
       showToast("没有可练习的短语");
       return;
@@ -2398,13 +2698,21 @@
         completedRoundIds: []
       },
       startedAt: Date.now(),
-      returnScreen: visibleScreen()
+      returnScreen: returnScreenOverride || visibleScreen()
     };
     saveState();
     startSpellingRound();
   }
 
-  function init() {
+  async function init() {
+    const restoredFromBackup = await hydrateStateFromBackupIfNeeded();
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+    if (state.active?.type === "direct-spell") {
+      state.active = state.suspendedActive || null;
+      state.suspendedActive = null;
+      state.directSpellingReturn = null;
+      saveState();
+    }
     cacheRefs();
     ensureDaily();
     bindEvents();
@@ -2412,6 +2720,7 @@
     renderContent();
     renderProgress();
     navigate("home-screen", false);
+    if (restoredFromBackup) showToast("已从本地自动备份恢复学习进度");
     const params = new URLSearchParams(location.search);
     const route = params.get("screen");
     if (route === "content") navigate("content-screen", false);
@@ -2442,5 +2751,5 @@
     }
   }
 
-  init();
+  init().catch(() => {});
 })();

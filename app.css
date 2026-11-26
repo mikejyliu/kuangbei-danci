@@ -1112,6 +1112,13 @@ svg {
 
 .session-tools button:disabled { opacity: .35; }
 
+.session-tools button[aria-pressed="true"],
+.session-tools button.is-active {
+  border-radius: 11px;
+  background: rgba(255, 143, 75, .14);
+  color: #ffb47f;
+}
+
 .session-body {
   width: min(100%, 700px);
   min-height: calc(100dvh - 100px);
@@ -1226,12 +1233,20 @@ svg {
 }
 
 .context-panel {
+  display: block;
+  width: 100%;
   margin-top: 36px;
   padding: 22px;
   border: 1px solid rgba(255,255,255,.07);
   border-radius: 17px;
   background: rgba(80,96,112,.35);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  touch-action: manipulation;
 }
+
+.context-panel:active { background: rgba(91,109,127,.46); }
 
 .context-panel p {
   margin: 0;
@@ -1398,13 +1413,25 @@ svg {
 .detail-example {
   display: grid;
   width: 100%;
-  grid-template-columns: 27px minmax(0, 1fr);
+  grid-template-columns: 27px minmax(0, 1fr) 20px;
   gap: 9px;
   padding: 16px 18px;
   border: 0;
   background: transparent;
   color: #f2f3f2;
   text-align: left;
+}
+
+.detail-example::after {
+  align-self: center;
+  color: #d8b16c;
+  content: "♪";
+  font-size: .9rem;
+  text-align: right;
+}
+
+.example-sentence {
+  cursor: pointer;
 }
 
 .detail-example + .detail-example {

@@ -152,6 +152,7 @@
         <button type="button" data-filter="new">未学习</button>
         <button type="button" data-filter="reviewing">复习中</button>
         <button type="button" data-filter="learned">复习完成</button>
+        <button type="button" data-filter="favorite">收藏</button>
         <button type="button" data-filter="mastered">已标熟</button>
       </div>
       <div class="library-summary">
@@ -243,11 +244,10 @@
         </button>
         <span class="session-count" id="quiz-count">0/5</span>
         <div class="session-tools">
-          <button type="button" aria-label="撤销" disabled>↶</button>
-          <button type="button" aria-label="收藏" data-action="favorite">☆</button>
+          <button type="button" id="quiz-previous-detail" aria-label="返回上一个短语详情">↶</button>
+          <button type="button" id="quiz-favorite" aria-label="收藏" data-action="favorite">☆</button>
           <button type="button" id="quiz-spell-toggle" aria-label="拼写模式">abc</button>
-          <button type="button" aria-label="发音" data-action="speak">声</button>
-          <button type="button" aria-label="更多">•••</button>
+          <button type="button" id="quiz-mastered" aria-label="标熟">熟</button>
         </div>
       </header>
       <div class="session-body" id="quiz-body"></div>
@@ -260,10 +260,9 @@
         </button>
         <span class="session-count" id="detail-count">0/5</span>
         <div class="session-tools">
-          <button type="button" id="detail-speak" aria-label="朗读">▷</button>
           <button type="button" id="detail-favorite" aria-label="收藏">☆</button>
-          <button type="button" aria-label="拼写">abc</button>
-          <button type="button" aria-label="更多">•••</button>
+          <button type="button" id="detail-spell-toggle" aria-label="拼写练习">abc</button>
+          <button type="button" id="detail-mastered" aria-label="标熟">熟</button>
         </div>
       </header>
       <article class="detail-content" id="detail-content"></article>
@@ -412,7 +411,7 @@
       </header>
       <div class="settings-block">
         <h3>学习数据</h3>
-        <p>进度保存在当前设备。可以导出备份，或在另一台手机导入。</p>
+        <p>进度自动保存在当前浏览器，并保留本地备份。更换浏览器或重新安装时，请先导出再导入。</p>
         <div class="settings-actions">
           <button class="secondary-button" type="button" id="export-progress">导出进度</button>
           <button class="secondary-button" type="button" id="import-progress">导入进度</button>
