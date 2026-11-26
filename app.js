@@ -67,7 +67,6 @@
   let audioState = { ids: [], index: 0, playing: false };
   let speechPlaybackToken = 0;
   let speechStartTimer = null;
-  let spellingAutoAdvanceTimer = null;
   let spellingSubmitLockUntil = 0;
   let translationDebounceTimer = null;
   let translationRequestId = 0;
@@ -1539,13 +1538,15 @@
     const active = state.active;
     const sp = active?.spelling;
     if (!sp?.currentId) return;
-    clearSpellingAutoAdvance();
     const card = cardMap.get(sp.currentId);
     refs["spelling-progress"].textContent = `${sp.index + 1}/${sp.roundIds.length}`;
-    refs["spelling-round-label"].textContent = `第 ${sp.round || 1} 轮 · 拼对后自动进入下一词`;
+    refs["spelling-round-label"].textContent = `第 ${sp.round || 1} 轮 · 写完后点击勾确认`;
     refs["spelling-meaning"].textContent = card.meaning;
     refs["spelling-input"].value = "";
     refs["spelling-feedback"].classList.add("is-hidden");
+    refs["spelling-attempt"].replaceChildren();
+    refs["spelling-screen"].classList.remove("show-diff");
+    refs["spelling-submit"].classList.remove("is-ready");
     refs["spelling-input"].disabled = false;
     refs["spelling-dots"].replaceChildren();
     const visibleDotCount = Math.min(sp.roundIds.length, 11);
@@ -1565,34 +1566,94 @@
   }
 
   function normalizeSpelling(value) {
-    let result = value.trim().replace(/\s+/g, " ");
+    let result = String(value || "")
+      .normalize("NFKC")
+      .replace(/[’‘]/g, "'")
+      .replace(/[‐‑‒–—―]/g, "-")
+      .replace(/[^\p{L}\p{N}'\-\s]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     if (state.settings.ignoreCase) result = result.toLowerCase();
     return result;
   }
 
-  function clearSpellingAutoAdvance() {
-    if (spellingAutoAdvanceTimer !== null) {
-      clearTimeout(spellingAutoAdvanceTimer);
-      spellingAutoAdvanceTimer = null;
+  function buildSpellingDiff(input, target) {
+    const left = Array.from(target);
+    const right = Array.from(input);
+    const rows = left.length + 1;
+    const cols = right.length + 1;
+    const matrix = Array.from({ length: rows }, () => Array(cols).fill(0));
+    for (let row = 0; row < rows; row += 1) matrix[row][0] = row;
+    for (let col = 0; col < cols; col += 1) matrix[0][col] = col;
+    for (let row = 1; row < rows; row += 1) {
+      for (let col = 1; col < cols; col += 1) {
+        matrix[row][col] = left[row - 1] === right[col - 1]
+          ? matrix[row - 1][col - 1]
+          : 1 + Math.min(matrix[row - 1][col], matrix[row][col - 1], matrix[row - 1][col - 1]);
+      }
     }
+
+    const operations = [];
+    let row = left.length;
+    let col = right.length;
+    while (row > 0 || col > 0) {
+      if (row > 0 && col > 0 && left[row - 1] === right[col - 1]) {
+        operations.push({ type: "correct", char: right[col - 1] });
+        row -= 1;
+        col -= 1;
+      } else if (row > 0 && col > 0 && matrix[row][col] === matrix[row - 1][col - 1] + 1) {
+        operations.push({ type: "wrong", char: right[col - 1] });
+        row -= 1;
+        col -= 1;
+      } else if (col > 0 && matrix[row][col] === matrix[row][col - 1] + 1) {
+        operations.push({ type: "wrong", char: right[col - 1] });
+        col -= 1;
+      } else {
+        operations.push({ type: "missing", char: "_" });
+        row -= 1;
+      }
+    }
+    return operations.reverse();
+  }
+
+  function renderSpellingComparison(input, target) {
+    const normalizedInput = normalizeSpelling(input);
+    const normalizedTarget = normalizeSpelling(target);
+    const container = refs["spelling-attempt"];
+    container.replaceChildren();
+    const operations = buildSpellingDiff(normalizedInput, normalizedTarget);
+    let previousWasMissing = false;
+    operations.forEach((operation) => {
+      if (operation.type === "missing" && previousWasMissing) return;
+      previousWasMissing = operation.type === "missing";
+      const span = document.createElement("span");
+      span.className = `diff-${operation.type}`;
+      span.textContent = operation.char === " " ? "\u00a0" : operation.char;
+      container.append(span);
+    });
+    container.setAttribute("aria-label", `你输入：${input || "空"}`);
+    refs["correct-phrase"].textContent = target;
+    refs["correct-phrase"].setAttribute("aria-label", `正确拼写：${target}`);
+    refs["spelling-feedback"].classList.remove("is-hidden");
+    refs["spelling-screen"].classList.add("show-diff");
   }
 
   function handleSpellingInput() {
-    clearSpellingAutoAdvance();
     const active = state.active;
     const sp = active?.spelling;
     if (!sp?.currentId || refs["spelling-screen"].classList.contains("is-hidden")) return;
     const card = cardMap.get(sp.currentId);
     const value = refs["spelling-input"].value;
-    if (!value.trim() || normalizeSpelling(value) !== normalizeSpelling(card.phrase)) return;
-
-    refs["spelling-round-label"].textContent = "拼写正确 · 即将进入下一词";
-    spellingAutoAdvanceTimer = setTimeout(() => {
-      spellingAutoAdvanceTimer = null;
-      if (!state.active?.spelling || refs["spelling-screen"].classList.contains("is-hidden")) return;
-      if (normalizeSpelling(refs["spelling-input"].value) !== normalizeSpelling(card.phrase)) return;
-      submitSpelling();
-    }, 500);
+    const correct = Boolean(value.trim()) && normalizeSpelling(value) === normalizeSpelling(card.phrase);
+    if (refs["spelling-screen"].classList.contains("show-diff")) {
+      renderSpellingComparison(value, card.phrase);
+    }
+    refs["spelling-submit"].classList.toggle("is-ready", correct);
+    if (!refs["spelling-screen"].classList.contains("show-diff")) {
+      refs["spelling-round-label"].textContent = correct
+        ? "拼写正确 · 点击右下角勾确认"
+        : `第 ${sp.round || 1} 轮 · 写完后点击勾确认`;
+    }
   }
 
   function submitSpelling() {
@@ -1602,18 +1663,18 @@
     const now = performance.now();
     if (now < spellingSubmitLockUntil) return;
     spellingSubmitLockUntil = now + 300;
-    clearSpellingAutoAdvance();
     const card = cardMap.get(sp.currentId);
     const input = refs["spelling-input"].value;
     const correct = normalizeSpelling(input) === normalizeSpelling(card.phrase);
     if (!correct) {
-      recordActivity(false);
-      cardRecord(card.id).wrong += 1;
-      active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
+      if (!sp.mistake) {
+        recordActivity(false);
+        cardRecord(card.id).wrong += 1;
+        active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
+      }
       sp.mistake = true;
-      refs["spelling-feedback"].classList.remove("is-hidden");
-      refs["mistake-pattern"].textContent = `你输入：${input || "（空）"}`;
-      refs["correct-phrase"].textContent = `正确：${card.phrase}`;
+      renderSpellingComparison(input, card.phrase);
+      refs["spelling-submit"].classList.remove("is-ready");
       refs["spelling-input"].focus();
       saveState();
       return;
@@ -2134,11 +2195,17 @@
     refs["spelling-input"].addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        submitSpelling();
+        refs["spelling-input"].blur();
       }
     });
     refs["spelling-clear"].addEventListener("click", () => {
       refs["spelling-input"].value = "";
+      refs["spelling-attempt"].replaceChildren();
+      refs["spelling-feedback"].classList.add("is-hidden");
+      refs["spelling-screen"].classList.remove("show-diff");
+      refs["spelling-submit"].classList.remove("is-ready");
+      const sp = state.active?.spelling;
+      refs["spelling-round-label"].textContent = `第 ${sp?.round || 1} 轮 · 写完后点击勾确认`;
       refs["spelling-input"].focus();
     });
     refs["spelling-hint"].addEventListener("click", () => {

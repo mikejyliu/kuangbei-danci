@@ -1634,25 +1634,47 @@ svg {
   text-align: center;
 }
 
+.spelling-attempt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0 12px;
+  color: #58bd9c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: clamp(1.9rem, 8vw, 3.2rem);
+  font-weight: 650;
+  letter-spacing: -.02em;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.spelling-screen.show-diff .spelling-attempt { opacity: 1; }
+.spelling-screen.show-diff .spelling-input-wrap input { color: transparent; caret-color: transparent; }
+.spelling-screen.show-diff .spelling-meaning,
+.spelling-screen.show-diff .spelling-mode-label { visibility: hidden; }
+.spelling-screen.show-diff .spelling-feedback { margin-top: 34px; }
+
+.spelling-attempt .diff-wrong,
+.spelling-attempt .diff-missing { color: #ef665e; }
+
 .spelling-feedback {
   width: min(100%, 540px);
   margin: 56px auto 0;
   text-align: center;
 }
 
-.mistake-pattern {
+.correct-phrase {
   margin: 0;
   color: #58bd9c;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: clamp(1.6rem, 8vw, 2.6rem);
-  letter-spacing: .06em;
-}
-
-.correct-phrase {
-  margin: 6px 0 0;
-  color: #58bd9c;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: clamp(1.4rem, 7vw, 2.3rem);
+  font-size: clamp(1.8rem, 8vw, 3rem);
+  font-weight: 700;
+  letter-spacing: -.02em;
   overflow-wrap: anywhere;
 }
 
@@ -1716,6 +1738,11 @@ svg {
   background: var(--orange);
   color: white;
   box-shadow: 0 10px 28px rgba(255,107,26,.3);
+}
+
+.spelling-submit.is-ready {
+  background: #43b58b;
+  box-shadow: 0 10px 28px rgba(67,181,139,.3);
 }
 
 .spelling-submit svg {
