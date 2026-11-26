@@ -2277,6 +2277,20 @@ svg {
   border-radius: 16px;
 }
 
+.early-learn-sheet {
+  width: min(100%, 460px);
+}
+
+.early-learn-sheet .settings-block {
+  padding-top: 8px;
+}
+
+.early-learn-sheet .settings-block p {
+  margin: 8px 0 18px;
+  color: var(--muted);
+  line-height: 1.65;
+}
+
 .danger-button {
   min-height: 44px;
   margin-top: 8px;

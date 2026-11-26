@@ -439,6 +439,23 @@
     </section>
   </div>
 
+  <div class="modal-backdrop is-hidden" id="early-learn-backdrop">
+    <section class="settings-sheet early-learn-sheet" role="dialog" aria-modal="true" aria-labelledby="early-learn-title">
+      <header>
+        <div><p class="eyebrow">AHEAD OF SCHEDULE</p><h2 id="early-learn-title">今日目标已完成</h2></div>
+        <button class="round-icon-button" type="button" id="close-early-learn" aria-label="关闭">×</button>
+      </header>
+      <div class="settings-block">
+        <h3>提前学习明天的新词？</h3>
+        <p id="early-learn-copy">这些短语会从明天的计划中提前移出，明天不会重复安排。</p>
+        <div class="form-actions">
+          <button class="secondary-button" type="button" id="cancel-early-learn">今天先不学</button>
+          <button class="primary-button" type="button" id="start-early-learn">提前学习</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <div class="toast" id="toast" role="status"></div>
 
   <script src="./data.js"></script>

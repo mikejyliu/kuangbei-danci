@@ -76,6 +76,7 @@
   let translationController = null;
   let translationManuallyEdited = false;
   let addPhraseSubmitting = false;
+  let pendingEarlyLearnIds = [];
   let backupDbPromise = null;
   let backupTimer = null;
   const translationCache = new Map();
@@ -651,6 +652,10 @@
       const record = cardRecord(id);
       return !record.learnedDate && !record.mastered;
     });
+    const earlyLearnCount = cards.filter((card) => {
+      const record = cardRecord(card.id);
+      return !record.learnedDate && !record.mastered;
+    }).length;
     const due = dueCards();
     const learnActive = state.active?.type === "learn";
     const reviewActive = state.active?.type === "review";
@@ -667,6 +672,10 @@
       refs["learn-meta"].textContent = `今日新学 ${newRemaining.length} 条`;
       refs["learn-status"].textContent = "●";
       refs["learn-status"].className = "entry-status";
+    } else if (earlyLearnCount) {
+      refs["learn-meta"].textContent = "今日目标完成 · 可提前学习";
+      refs["learn-status"].textContent = "＋";
+      refs["learn-status"].className = "entry-status number";
     } else {
       refs["learn-meta"].textContent = learnedCards().length === cards.length ? "全部短语已学完" : "今日新学已完成";
       refs["learn-status"].textContent = "✓";
@@ -1256,11 +1265,25 @@
       showToast("没有可提前学习的新短语");
       return;
     }
-    if (!window.confirm(`今日目标已完成。是否提前学习明天的 ${earlyIds.length} 条新词？`)) {
-      showToast("已保留到明天");
-      return;
-    }
-    startNewSession("learn", earlyIds);
+    openEarlyLearnPrompt(earlyIds);
+  }
+
+  function openEarlyLearnPrompt(ids) {
+    pendingEarlyLearnIds = ids.slice();
+    refs["early-learn-copy"].textContent = `明天原本要学的 ${ids.length} 条新词会提前加入今天，明天不会重复安排。`;
+    refs["start-early-learn"].textContent = `提前学习 ${ids.length} 条`;
+    refs["early-learn-backdrop"].classList.remove("is-hidden");
+  }
+
+  function closeEarlyLearnPrompt() {
+    pendingEarlyLearnIds = [];
+    refs["early-learn-backdrop"].classList.add("is-hidden");
+  }
+
+  function startPendingEarlyLearn() {
+    const ids = pendingEarlyLearnIds.slice();
+    closeEarlyLearnPrompt();
+    if (ids.length) startNewSession("learn", ids);
   }
 
   function startReview() {
@@ -2679,6 +2702,12 @@
     refs["import-progress"].addEventListener("click", () => refs["import-file"].click());
     refs["import-file"].addEventListener("change", () => importProgress(refs["import-file"].files[0]));
     refs["reset-progress"].addEventListener("click", resetProgress);
+    refs["close-early-learn"].addEventListener("click", closeEarlyLearnPrompt);
+    refs["cancel-early-learn"].addEventListener("click", closeEarlyLearnPrompt);
+    refs["start-early-learn"].addEventListener("click", startPendingEarlyLearn);
+    refs["early-learn-backdrop"].addEventListener("click", (event) => {
+      if (event.target === refs["early-learn-backdrop"]) closeEarlyLearnPrompt();
+    });
     refs["content-help"].addEventListener("click", () => showToast("短语按学习状态自动归档"));
     refs["add-phrase-sentence"].addEventListener("input", () => {
       clearTimeout(translationDebounceTimer);
@@ -2723,6 +2752,7 @@
         closeAddPhrase();
         closeSettings();
         closeExample();
+        closeEarlyLearnPrompt();
       }
     });
   }
