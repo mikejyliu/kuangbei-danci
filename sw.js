@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "phrase-context-v30";
+const CACHE_NAME = "phrase-context-v71";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -20,29 +20,7 @@ const APP_SHELL = [
   "./bg-coast.svg",
   "./bg-forest.svg",
   "./bg-spring.svg",
-  "./bg-night.svg",
-  "./alpine.jpg",
-  "./harbor.jpg",
-  "./bloom.jpg",
-  "./moonlit.jpg",
-  "./glimmer.jpg",
-  "./snowfall.jpg",
-  "./sanctuary.jpg",
-  "./moonrise.jpg",
-  "./reflection.jpg",
-  "./luminous.jpg",
-  "./solitude.jpg",
-  "./aurora.jpg",
-  "./twilight.jpg",
-  "./beacon.jpg",
-  "./petrichor.jpg",
-  "./mist.jpg",
-  "./voyage.jpg",
-  "./cliffside.jpg",
-  "./starlight.jpg",
-  "./surge.jpg",
-  "./meadow.jpg",
-  "./autumn.jpg"
+  "./bg-night.svg"
 ];
 
 self.addEventListener("install", (event) => {

@@ -12,16 +12,22 @@
   const BACKUP_DB_NAME = "phrase-context-backup-v1";
   const BACKUP_STORE_NAME = "snapshots";
   const BACKUP_KEY = "latest";
+  const BACKGROUND_DB_NAME = "phrase-context-backgrounds-v1";
+  const BACKGROUND_STORE_NAME = "backgrounds";
+  const HOME_SCENE_KEY = "phrase-context-home-scene-v1";
   const DAY_MS = 24 * 60 * 60 * 1000;
   const DEFAULT_DAILY_NEW = 5;
   const GAP_MIN = 3;
   const GAP_MAX = 5;
+  const EBBINGHAUS_TARGET_RETENTION = 0.9;
+  const MAX_CUSTOM_BACKGROUNDS = 20;
+  const MAX_BACKGROUND_BYTES = 12 * 1024 * 1024;
   let deletedCardIds = loadDeletedCardIds();
   let customCards = loadCustomCards();
   let cards = getVisibleCards();
   let cardMap = new Map(cards.map((card) => [card.id, card]));
 
-  const scenes = [
+  const builtInScenes = [
     { file: "./alpine.jpg", title: "Alpine", meaning: "高山的", ink: "light" },
     { file: "./harbor.jpg", title: "Harbor", meaning: "港湾", ink: "dark" },
     { file: "./bloom.jpg", title: "Bloom", meaning: "开花；绽放", ink: "dark" },
@@ -45,6 +51,8 @@
     { file: "./meadow.jpg", title: "Meadow", meaning: "草地", ink: "dark" },
     { file: "./autumn.jpg", title: "Autumn", meaning: "秋天", ink: "dark" }
   ];
+  let customScenes = [];
+  let scenes = [...builtInScenes];
 
   const screenIds = [
     "home-screen",
@@ -64,12 +72,21 @@
   let toastTimer = null;
   let homeSceneIndex = randomInt(scenes.length);
   let navigationStack = ["home-screen"];
+  let activeScreenId = "home-screen";
+  let pendingScreenId = null;
+  let screenTransition = null;
+  let screenTransitionToken = 0;
   let libraryState = { ids: cards.map((card) => card.id), filter: "all", search: "", title: "notes" };
+  let libraryIndicatorReady = false;
   let detailState = null;
   let exampleState = null;
+  let exampleMotionLocked = false;
+  let exampleMotionToken = 0;
+  let progressTabSwitching = false;
   let audioState = { ids: [], index: 0, playing: false };
   let speechPlaybackToken = 0;
   let speechStartTimer = null;
+  let activeSpeechKey = null;
   let spellingSubmitLockUntil = 0;
   let translationDebounceTimer = null;
   let translationRequestId = 0;
@@ -77,11 +94,15 @@
   let translationManuallyEdited = false;
   let addPhraseSubmitting = false;
   let pendingEarlyLearnIds = [];
+  let batchAddRunId = 0;
   let backupDbPromise = null;
   let backupTimer = null;
+  let backgroundDbPromise = null;
   const translationCache = new Map();
   const exampleGenerationCache = new Map();
+  let exampleServiceCooldownUntil = 0;
   const bottomNavToneCache = new Map();
+  const sceneImageCache = new Map();
   let bottomNavToneToken = 0;
 
   function $(id) {
@@ -193,11 +214,83 @@
         target: String(example.target || card.target || card.phrase || "").trim()
       });
     });
-    return examples;
+    return arrangeExamplesByMeaning(examples, card.meaning);
+  }
+
+  function getMeaningSenses(meaning) {
+    const senses = String(meaning || "")
+      .split(/[；;]+/)
+      .map((sense) => sense.trim())
+      .filter(Boolean);
+    return senses.length ? senses : [String(meaning || "").trim()].filter(Boolean);
+  }
+
+  function arrangeExamplesByMeaning(examples, meaning) {
+    const senses = getMeaningSenses(meaning);
+    if (senses.length < 2 || examples.length < 2) {
+      return examples.map((example) => ({ ...example, meaningSense: senses[0] || "" }));
+    }
+    const stopCharacters = new Set(Array.from("的了着过是对某事物做被在并或而"));
+    const used = new Set();
+    const arranged = [];
+    senses.forEach((sense) => {
+      const senseCharacters = new Set(
+        Array.from(sense).filter((char) => /[\u3400-\u9fff]/.test(char) && !stopCharacters.has(char))
+      );
+      let bestIndex = -1;
+      let bestScore = -1;
+      examples.forEach((example, index) => {
+        if (used.has(index)) return;
+        const translationCharacters = new Set(Array.from(example.translation || ""));
+        let score = 0;
+        senseCharacters.forEach((char) => {
+          if (translationCharacters.has(char)) score += 1;
+        });
+        const normalizedScore = score / Math.max(1, senseCharacters.size);
+        if (normalizedScore > bestScore) {
+          bestScore = normalizedScore;
+          bestIndex = index;
+        }
+      });
+      if (bestIndex < 0) return;
+      used.add(bestIndex);
+      arranged.push({ ...examples[bestIndex], meaningSense: sense });
+    });
+    examples.forEach((example, index) => {
+      if (!used.has(index)) {
+        arranged.push({
+          ...example,
+          meaningSense: senses[Math.min(index, senses.length - 1)]
+        });
+      }
+    });
+    return arranged;
   }
 
   function dailyNewTarget() {
     return clamp(Number(state.settings.dailyNew), 1, 50, DEFAULT_DAILY_NEW);
+  }
+
+  function dailyReviewLimit() {
+    if (state.settings.reviewIntensity === "low") return 8;
+    if (state.settings.reviewIntensity === "high") return 40;
+    return 20;
+  }
+
+  function reviewQuotaRemaining() {
+    const completed = new Set(state.daily.reviewCompletedIds).size;
+    return Math.max(0, dailyReviewLimit() - completed);
+  }
+
+  function reviewCardsForToday() {
+    const completed = new Set(state.daily.reviewCompletedIds);
+    return dueCards()
+      .filter((card) => !completed.has(card.id))
+      .slice(0, reviewQuotaRemaining());
+  }
+
+  function reviewBacklogCount() {
+    return dueCards().length;
   }
 
   function blankState() {
@@ -216,7 +309,8 @@
       settings: {
         autoSpeak: false,
         ignoreCase: true,
-        dailyNew: DEFAULT_DAILY_NEW
+        dailyNew: DEFAULT_DAILY_NEW,
+        reviewIntensity: "medium"
       },
       history: [],
       active: null,
@@ -259,6 +353,11 @@
             learnedDate: Number(record.level) > 0 ? todayKey() : null,
             favorite: false,
             mastered: false,
+            ease: 2.5,
+            intervalDays: 0,
+            repetitions: safeInt(record.level),
+            lastReviewedAt: Number(record.lastSeen) || 0,
+            retention: 1,
             note: ""
           };
         });
@@ -272,7 +371,10 @@
     base.settings = {
       autoSpeak: Boolean(value.settings?.autoSpeak),
       ignoreCase: value.settings?.ignoreCase !== false,
-      dailyNew: clamp(Number(value.settings?.dailyNew), 1, 50, DEFAULT_DAILY_NEW)
+      dailyNew: clamp(Number(value.settings?.dailyNew), 1, 50, DEFAULT_DAILY_NEW),
+      reviewIntensity: ["low", "medium", "high"].includes(value.settings?.reviewIntensity)
+        ? value.settings.reviewIntensity
+        : "medium"
     };
     base.stats = {
       totalAnswered: safeInt(value.stats?.totalAnswered),
@@ -288,8 +390,11 @@
         .slice(0, 30)
         .map((item) => ({
           id: String(item.id || `history-${safeInt(item.completedAt)}`),
-          type: ["learn", "review", "practice", "spell", "dictation"].includes(item.type) ? item.type : "practice",
+          type: ["learn", "early-learn", "review", "listen", "practice", "spell", "dictation"].includes(item.type)
+            ? item.type
+            : "practice",
           count: safeInt(item.count),
+          progress: clamp(Number(item.progress), 0, 100, 0),
           accuracy: clamp(Number(item.accuracy), 0, 100, 0),
           completedAt: safeInt(item.completedAt),
           completed: Boolean(item.completed),
@@ -307,6 +412,11 @@
         learnedDate: typeof item.learnedDate === "string" ? item.learnedDate : null,
         favorite: Boolean(item.favorite),
         mastered: Boolean(item.mastered),
+        ease: clamp(Number(item.ease), 1.3, 4, 2.5),
+        intervalDays: Math.max(0, Number(item.intervalDays) || 0),
+        repetitions: safeInt(item.repetitions ?? item.level, 0, 999),
+        lastReviewedAt: safeInt(item.lastReviewedAt ?? item.lastSeen),
+        retention: clamp(Number(item.retention), 0, 1, 1),
         note: typeof item.note === "string" ? item.note : ""
       };
     });
@@ -327,7 +437,17 @@
         ...value.active,
         detailHistory: Array.isArray(value.active.detailHistory)
           ? value.active.detailHistory.filter((id) => cardMap.has(id))
-          : []
+          : [],
+        returnPath: Array.isArray(value.active.returnPath)
+          ? value.active.returnPath.filter((screen) => screenIds.includes(screen))
+          : [],
+        reviewSpellingIds: Array.isArray(value.active.reviewSpellingIds)
+          ? value.active.reviewSpellingIds.filter((id) => cardMap.has(id))
+          : (Array.isArray(value.active.completedStageIds)
+            ? value.active.completedStageIds.filter(
+              (id) => cardMap.has(id) && value.active.reviewOrigins?.[id] !== "known"
+            )
+            : [])
       };
     }
     if (value.suspendedActive && typeof value.suspendedActive === "object") {
@@ -335,11 +455,26 @@
         ...value.suspendedActive,
         detailHistory: Array.isArray(value.suspendedActive.detailHistory)
           ? value.suspendedActive.detailHistory.filter((id) => cardMap.has(id))
-          : []
+          : [],
+        returnPath: Array.isArray(value.suspendedActive.returnPath)
+          ? value.suspendedActive.returnPath.filter((screen) => screenIds.includes(screen))
+          : [],
+        reviewSpellingIds: Array.isArray(value.suspendedActive.reviewSpellingIds)
+          ? value.suspendedActive.reviewSpellingIds.filter((id) => cardMap.has(id))
+          : (Array.isArray(value.suspendedActive.completedStageIds)
+            ? value.suspendedActive.completedStageIds.filter(
+              (id) => cardMap.has(id) && value.suspendedActive.reviewOrigins?.[id] !== "known"
+            )
+            : [])
       };
     }
     if (value.directSpellingReturn && typeof value.directSpellingReturn === "object") {
-      base.directSpellingReturn = value.directSpellingReturn;
+      base.directSpellingReturn = {
+        ...value.directSpellingReturn,
+        navigationPath: Array.isArray(value.directSpellingReturn.navigationPath)
+          ? value.directSpellingReturn.navigationPath.filter((screen) => screenIds.includes(screen))
+          : []
+      };
     }
     if (cardMap.has(value.summaryReturnCardId)) {
       base.summaryReturnCardId = value.summaryReturnCardId;
@@ -444,6 +579,137 @@
     }
   }
 
+  function openBackgroundDb() {
+    if (!("indexedDB" in window)) return Promise.resolve(null);
+    if (!backgroundDbPromise) {
+      backgroundDbPromise = new Promise((resolve) => {
+        try {
+          const request = indexedDB.open(BACKGROUND_DB_NAME, 1);
+          request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains(BACKGROUND_STORE_NAME)) {
+              request.result.createObjectStore(BACKGROUND_STORE_NAME, { keyPath: "id" });
+            }
+          };
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => resolve(null);
+          request.onblocked = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+    return backgroundDbPromise;
+  }
+
+  async function readStoredBackgrounds() {
+    const db = await openBackgroundDb();
+    if (!db) return [];
+    return new Promise((resolve) => {
+      try {
+        const request = db.transaction(BACKGROUND_STORE_NAME, "readonly")
+          .objectStore(BACKGROUND_STORE_NAME)
+          .getAll();
+        request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
+        request.onerror = () => resolve([]);
+      } catch (_) {
+        resolve([]);
+      }
+    });
+  }
+
+  async function putStoredBackground(record) {
+    const db = await openBackgroundDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(BACKGROUND_STORE_NAME, "readwrite");
+        transaction.objectStore(BACKGROUND_STORE_NAME).put(record);
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => resolve(false);
+        transaction.onabort = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  async function deleteStoredBackground(id) {
+    const db = await openBackgroundDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const transaction = db.transaction(BACKGROUND_STORE_NAME, "readwrite");
+        transaction.objectStore(BACKGROUND_STORE_NAME).delete(id);
+        transaction.oncomplete = () => resolve(true);
+        transaction.onerror = () => resolve(false);
+        transaction.onabort = () => resolve(false);
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  function sceneKey(scene) {
+    return scene?.custom ? String(scene.id) : String(scene?.file || "");
+  }
+
+  async function loadCustomBackgrounds() {
+    const records = await readStoredBackgrounds();
+    customScenes = records
+      .filter((record) => record?.id && record.blob instanceof Blob)
+      .sort((first, second) => (first.createdAt || 0) - (second.createdAt || 0))
+      .map((record) => ({
+        id: String(record.id),
+        file: URL.createObjectURL(record.blob),
+        title: String(record.title || "我的背景").trim() || "我的背景",
+        meaning: "自定义背景",
+        ink: record.ink === "light" ? "light" : "dark",
+        custom: true,
+        createdAt: Number(record.createdAt) || 0
+      }));
+    scenes = [...builtInScenes, ...customScenes];
+    const selectedKey = localStorage.getItem(HOME_SCENE_KEY);
+    const selectedIndex = selectedKey
+      ? scenes.findIndex((scene) => sceneKey(scene) === selectedKey)
+      : -1;
+    if (selectedIndex >= 0) homeSceneIndex = selectedIndex;
+  }
+
+  function detectSceneInk(imageUrl) {
+    return new Promise((resolve) => {
+      const image = new Image();
+      image.onload = () => {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = 32;
+          canvas.height = 20;
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          if (!context) {
+            resolve("dark");
+            return;
+          }
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+          let luminance = 0;
+          let samples = 0;
+          for (let index = 0; index < pixels.length; index += 4) {
+            luminance += (
+              pixels[index] * 0.2126
+              + pixels[index + 1] * 0.7152
+              + pixels[index + 2] * 0.0722
+            ) / 255;
+            samples += 1;
+          }
+          resolve(luminance / Math.max(1, samples) < 0.5 ? "light" : "dark");
+        } catch (_) {
+          resolve("dark");
+        }
+      };
+      image.onerror = () => resolve("dark");
+      image.src = imageUrl;
+    });
+  }
+
   function saveState() {
     let saved = true;
     try {
@@ -495,6 +761,11 @@
         learnedDate: null,
         favorite: false,
         mastered: false,
+        ease: 2.5,
+        intervalDays: 0,
+        repetitions: 0,
+        lastReviewedAt: 0,
+        retention: 1,
         note: ""
       };
     }
@@ -507,18 +778,63 @@
 
   function dueCards() {
     const now = Date.now();
+    return learnedCards()
+      .filter((card) => {
+        const record = cardRecord(card.id);
+        return !record.mastered && record.due <= now;
+      })
+      .sort((first, second) => cardRecord(first.id).due - cardRecord(second.id).due);
+  }
+
+  function tomorrowReviewCount() {
+    const now = new Date();
+    const tomorrowEnd = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + 2
+    ).getTime();
     return learnedCards().filter((card) => {
       const record = cardRecord(card.id);
-      return !record.mastered && record.due <= now;
-    });
+      return !record.mastered && record.due < tomorrowEnd;
+    }).length;
   }
 
   function chooseDailyNew() {
-    const unseen = cards.filter((card) => {
+    const target = dailyNewTarget();
+    const ranked = rankNewCards(new Set());
+    const carryovers = ranked.filter((id) => cardRecord(id).seen > 0);
+    const fresh = ranked.filter((cardId) => cardRecord(cardId).seen === 0);
+    return [
+      ...carryovers,
+      ...fresh.slice(0, Math.max(0, target - carryovers.length))
+    ].slice(0, target);
+  }
+
+  function orderNewCardIds(ids) {
+    const uniqueIds = [...new Set(ids)].filter((id) => cardMap.has(id));
+    const idSet = new Set(uniqueIds);
+    const eligible = cards.filter((card) => idSet.has(card.id));
+    const carryovers = eligible
+      .filter((card) => cardRecord(card.id).seen > 0)
+      .sort((first, second) => {
+        const firstRecord = cardRecord(first.id);
+        const secondRecord = cardRecord(second.id);
+        return secondRecord.seen - firstRecord.seen
+          || firstRecord.lastSeen - secondRecord.lastSeen
+          || cards.indexOf(first) - cards.indexOf(second);
+      });
+    const fresh = eligible.filter((card) => cardRecord(card.id).seen === 0);
+    return [...carryovers, ...fresh].map((card) => card.id);
+  }
+
+  function rankNewCards(excludedIds) {
+    const eligible = cards.filter((card) => {
       const record = cardRecord(card.id);
-      return !record.learnedDate && !record.mastered;
+      return !record.learnedDate
+        && !record.mastered
+        && !excludedIds.has(card.id);
     });
-    return shuffle(unseen).slice(0, dailyNewTarget()).map((card) => card.id);
+    return orderNewCardIds(eligible.map((card) => card.id));
   }
 
   function ensureDaily() {
@@ -526,6 +842,8 @@
     state.daily.newIds = state.daily.newIds.filter(
       (id) => cardMap.has(id) && !cardRecord(id).mastered
     );
+    state.daily.newIds = orderNewCardIds(state.daily.newIds)
+      .slice(0, dailyNewTarget());
     if (state.daily.date !== today) {
       if (state.active && state.active.date !== today) state.active = null;
       const oldStreak = state.stats.streak;
@@ -582,10 +900,17 @@
     const accuracy = active.attempts
       ? Math.round((active.correctAttempts / active.attempts) * 100)
       : 0;
+    const totalCards = Array.isArray(active.totalCards) ? active.totalCards.length : 0;
+    const stageTarget = Math.max(1, totalCards * (active.type === "review" ? 4 : 3));
+    const attemptProgress = Math.min(1, (active.attempts || 0) / stageTarget);
+    const cardProgress = Math.min(1, (active.completedStageIds?.length || 0) / Math.max(1, totalCards));
     const entry = {
       id: active.sessionKey,
       type: active.type || "practice",
-      count: Array.isArray(active.totalCards) ? active.totalCards.length : 0,
+      count: totalCards,
+      progress: completed
+        ? 100
+        : Math.min(99, Math.round(Math.max(attemptProgress, cardProgress) * 100)),
       accuracy,
       completedAt: Date.now(),
       completed: Boolean(completed),
@@ -593,32 +918,145 @@
     };
     state.history = [
       entry,
-      ...(state.history || []).filter((item) => item.id !== entry.id)
+      ...(state.history || []).filter(
+        (item) => item.id !== entry.id && item.type !== entry.type
+      )
     ].slice(0, 30);
   }
 
+  function recordModeHistory(type, count, progress = 0, accuracy = 100) {
+    const entry = {
+      id: `${type}-${Date.now()}`,
+      type,
+      count,
+      progress,
+      accuracy,
+      completedAt: Date.now(),
+      completed: progress >= 100,
+      cardIds: []
+    };
+    state.history = [
+      entry,
+      ...(state.history || []).filter((item) => item.type !== type)
+    ].slice(0, 30);
+    saveState();
+  }
+
   function showScreen(id) {
-    if (id !== "audio-screen" && visibleScreen() === "audio-screen") {
-      stopAudioPlayback();
+    const previous = activeScreenId;
+    if (previous !== id && (activeSpeechKey || audioState.playing)) {
+      if (previous === "audio-screen") stopAudioPlayback();
+      else stopSpeaking();
     }
     screenIds.forEach((screenId) => {
       refs[screenId]?.classList.toggle("is-hidden", screenId !== id);
     });
+    activeScreenId = id;
+    pendingScreenId = null;
     window.scrollTo({ top: 0, behavior: "auto" });
+    if (id === "library-screen") {
+      requestAnimationFrame(() => syncLibraryFilterIndicator(false));
+    }
   }
 
   function visibleScreen() {
-    return screenIds.find((screenId) => refs[screenId] && !refs[screenId].classList.contains("is-hidden")) || "home-screen";
+    return pendingScreenId || activeScreenId;
   }
 
-  function navigate(id, rememberPrevious) {
+  function screenIsAvailable(screen) {
+    if (!screenIds.includes(screen)) return false;
+    if (screen === "quiz-screen" && !state.active) return false;
+    if (screen === "detail-screen" && !detailState) return false;
+    if (screen === "spelling-screen" && !state.active?.spelling) return false;
+    return true;
+  }
+
+  function sanitizeNavigationStack(current = visibleScreen()) {
+    const seen = new Set();
+    const path = navigationStack.filter((screen) => {
+      if (!screenIsAvailable(screen) || seen.has(screen)) return false;
+      seen.add(screen);
+      return true;
+    });
+    if (path[0] !== "home-screen") path.unshift("home-screen");
+    if (screenIsAvailable(current)) {
+      const currentIndex = path.indexOf(current);
+      if (currentIndex >= 0) path.splice(currentIndex + 1);
+      else path.push(current);
+    }
+    navigationStack = path.length ? path : ["home-screen"];
+  }
+
+  function transitionScreen(id, direction = "forward", effect = "slide") {
+    const token = ++screenTransitionToken;
+    pendingScreenId = id;
+    if (id === activeScreenId) {
+      showScreen(id);
+      return;
+    }
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (screenTransition) {
+      try {
+        screenTransition.skipTransition();
+      } catch (_) {}
+      screenTransition = null;
+    }
+    if (
+      reducedMotion
+      || typeof document.startViewTransition !== "function"
+    ) {
+      showScreen(id);
+      return;
+    }
+    document.documentElement.dataset.navDirection = direction;
+    document.documentElement.dataset.navEffect = effect;
+    try {
+      const transition = document.startViewTransition(() => {
+        if (token === screenTransitionToken) showScreen(id);
+      });
+      screenTransition = transition;
+      transition.finished.finally(() => {
+        if (token !== screenTransitionToken) return;
+        if (screenTransition === transition) screenTransition = null;
+        delete document.documentElement.dataset.navDirection;
+        delete document.documentElement.dataset.navEffect;
+      });
+    } catch (_) {
+      screenTransition = null;
+      delete document.documentElement.dataset.navDirection;
+      delete document.documentElement.dataset.navEffect;
+      showScreen(id);
+    }
+  }
+
+  function navigate(id, rememberPrevious = true, direction, effect) {
+    sanitizeNavigationStack();
+    if (id === "spelling-screen" && !state.active?.spelling) {
+      renderHome();
+      id = "home-screen";
+    }
     const current = visibleScreen();
+    const leavingSpelling = current === "spelling-screen";
+    const existingIndex = navigationStack.indexOf(id);
+    const movingBack = id === "home-screen" || (existingIndex >= 0 && id !== current);
     if (id === "home-screen") {
       navigationStack = ["home-screen"];
-    } else if (rememberPrevious !== false && current && current !== id) {
-      if (navigationStack[navigationStack.length - 1] !== current) navigationStack.push(current);
+    } else if (id !== current) {
+      if (existingIndex >= 0) navigationStack = navigationStack.slice(0, existingIndex + 1);
+      else navigationStack.push(id);
     }
-    showScreen(id);
+    renderScreen(id);
+    const automaticEffect = id === "spelling-screen" || leavingSpelling
+      ? "fade"
+      : current === "home-screen"
+        && ["content-screen", "library-screen", "progress-screen"].includes(id)
+          ? "rise"
+          : "slide";
+    transitionScreen(
+      id,
+      direction || (movingBack ? "back" : "forward"),
+      effect || automaticEffect
+    );
   }
 
   function renderScreen(id) {
@@ -626,16 +1064,31 @@
     else if (id === "content-screen") renderContent();
     else if (id === "library-screen") renderLibrary();
     else if (id === "progress-screen") renderProgress();
+    else if (id === "quiz-screen") renderQuiz();
+    else if (id === "detail-screen" && detailState) renderDetail();
+    else if (id === "spelling-screen" && state.active?.spelling) renderSpelling();
   }
 
   function goBack(fallback = "home-screen") {
     const current = visibleScreen();
-    while (navigationStack.length && navigationStack[navigationStack.length - 1] === current) {
+    const leavingSpelling = current === "spelling-screen";
+    sanitizeNavigationStack();
+    if (navigationStack.length > 1) navigationStack.pop();
+    let target = navigationStack[navigationStack.length - 1] || fallback || "home-screen";
+    while (!screenIsAvailable(target) && navigationStack.length > 1) {
       navigationStack.pop();
+      target = navigationStack[navigationStack.length - 1];
     }
-    const target = navigationStack.pop() || fallback || "home-screen";
+    if (!screenIsAvailable(target)) target = "home-screen";
+    const leavingHomeChild = target === "home-screen"
+      && ["content-screen", "library-screen", "progress-screen"].includes(current);
+    navigationStack = navigationStack.slice(0, navigationStack.indexOf(target) + 1);
     renderScreen(target);
-    showScreen(target);
+    transitionScreen(
+      target,
+      "back",
+      leavingSpelling ? "fade" : leavingHomeChild ? "drop" : "slide"
+    );
     return target;
   }
 
@@ -649,6 +1102,201 @@
     updateBottomNavTone(scene);
   }
 
+  function preloadSceneImages(centerIndex = homeSceneIndex) {
+    const scene = scenes[(centerIndex + scenes.length) % scenes.length];
+    if (!scene || sceneImageCache.has(scene.file)) return;
+    const image = new Image();
+    image.decoding = "async";
+    image.src = scene.file;
+    sceneImageCache.set(scene.file, image);
+  }
+
+  function setHomeScene(index) {
+    const nextIndex = (index + scenes.length) % scenes.length;
+    const scene = scenes[nextIndex];
+    let image = sceneImageCache.get(scene.file);
+    if (!image) {
+      image = new Image();
+      image.decoding = "async";
+      image.src = scene.file;
+      sceneImageCache.set(scene.file, image);
+    }
+    const apply = () => {
+      homeSceneIndex = nextIndex;
+      applyHomeScene();
+      try {
+        localStorage.setItem(HOME_SCENE_KEY, sceneKey(scene));
+      } catch (_) {}
+      const preload = window.requestIdleCallback
+        ? window.requestIdleCallback.bind(window)
+        : (callback) => setTimeout(callback, 260);
+      preload(() => preloadSceneImages(nextIndex + 1), { timeout: 1400 });
+    };
+    if (image.complete && image.naturalWidth > 0) {
+      apply();
+      return;
+    }
+    image.decode().then(apply).catch(apply);
+  }
+
+  function cycleHomeScene() {
+    setHomeScene(homeSceneIndex + 1);
+  }
+
+  function renderBackgroundGallery() {
+    const grid = refs["background-gallery-grid"];
+    grid.replaceChildren();
+    scenes.forEach((scene, index) => {
+      const item = document.createElement("div");
+      item.className = "background-gallery-item-wrap";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "background-gallery-item";
+      button.classList.toggle("active", index === homeSceneIndex);
+      button.style.backgroundImage = `url("${scene.file}")`;
+      button.setAttribute("aria-label", `选择背景：${scene.title}`);
+      button.innerHTML = `<span>${esc(scene.title)}</span>`;
+      button.addEventListener("click", () => {
+        setHomeScene(index);
+        closeBackgroundGallery();
+      });
+      item.append(button);
+      if (scene.custom) {
+        const removeButton = document.createElement("button");
+        removeButton.type = "button";
+        removeButton.className = "background-gallery-delete";
+        removeButton.textContent = "删除";
+        removeButton.setAttribute("aria-label", `删除背景：${scene.title}`);
+        removeButton.addEventListener("click", () => removeCustomBackground(scene.id));
+        item.append(removeButton);
+      }
+      grid.append(item);
+    });
+    refs["background-gallery-count"].textContent = `内置 ${builtInScenes.length} · 自定义 ${customScenes.length}`;
+  }
+
+  function setBackgroundStatus(message, type = "") {
+    const status = refs["background-gallery-status"];
+    status.textContent = message;
+    status.classList.toggle("error", type === "error");
+    status.classList.toggle("success", type === "success");
+  }
+
+  async function addBackgroundFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const input = refs["background-file-input"];
+    const button = refs["add-background"];
+    button.disabled = true;
+    input.disabled = true;
+    setBackgroundStatus("正在保存背景…");
+    const addedScenes = [];
+    let failed = 0;
+    for (const file of files) {
+      if (customScenes.length >= MAX_CUSTOM_BACKGROUNDS) {
+        failed += 1;
+        continue;
+      }
+      if (!file.type.startsWith("image/") || file.size > MAX_BACKGROUND_BYTES) {
+        failed += 1;
+        continue;
+      }
+      const objectUrl = URL.createObjectURL(file);
+      const ink = await detectSceneInk(objectUrl);
+      const id = `background-${Date.now().toString(36)}-${randomInt(100000)}`;
+      const title = file.name.replace(/\.[^.]+$/, "").trim().slice(0, 40) || "我的背景";
+      const record = {
+        id,
+        title,
+        blob: file,
+        ink,
+        createdAt: Date.now()
+      };
+      const saved = await putStoredBackground(record);
+      if (!saved) {
+        URL.revokeObjectURL(objectUrl);
+        failed += 1;
+        continue;
+      }
+      const scene = {
+        id,
+        file: objectUrl,
+        title,
+        meaning: "自定义背景",
+        ink,
+        custom: true,
+        createdAt: record.createdAt
+      };
+      bottomNavToneCache.set(objectUrl, ink);
+      customScenes.push(scene);
+      addedScenes.push(scene);
+    }
+    scenes = [...builtInScenes, ...customScenes];
+    if (addedScenes.length) {
+      const firstAddedIndex = scenes.findIndex((scene) => scene.id === addedScenes[0].id);
+      if (firstAddedIndex >= 0) {
+        preloadSceneImages(firstAddedIndex);
+        setHomeScene(firstAddedIndex);
+      }
+    }
+    renderBackgroundGallery();
+    refs["background-file-input"].value = "";
+    input.disabled = false;
+    button.disabled = false;
+    const message = addedScenes.length
+      ? `已添加 ${addedScenes.length} 张背景${failed ? `，${failed} 张未添加` : ""}`
+      : `没有添加背景。请选择图片文件，单张不超过 12 MB`;
+    setBackgroundStatus(message, addedScenes.length ? "success" : "error");
+  }
+
+  async function removeCustomBackground(id) {
+    const scene = customScenes.find((item) => item.id === id);
+    if (!scene) return;
+    if (!window.confirm(`删除自定义背景“${scene.title}”吗？`)) return;
+    const currentKey = sceneKey(scenes[homeSceneIndex]);
+    const wasSelected = currentKey === sceneKey(scene);
+    const removed = await deleteStoredBackground(id);
+    if (!removed) {
+      setBackgroundStatus("删除失败，请稍后重试", "error");
+      return;
+    }
+    customScenes = customScenes.filter((item) => item.id !== id);
+    scenes = [...builtInScenes, ...customScenes];
+    const nextIndex = wasSelected
+      ? 0
+      : scenes.findIndex((item) => sceneKey(item) === currentKey);
+    setHomeScene(nextIndex >= 0 ? nextIndex : 0);
+    sceneImageCache.delete(scene.file);
+    bottomNavToneCache.delete(scene.file);
+    URL.revokeObjectURL(scene.file);
+    renderBackgroundGallery();
+    setBackgroundStatus(`已删除背景：${scene.title}`, "success");
+  }
+
+  function openBackgroundGallery() {
+    renderBackgroundGallery();
+    const backdrop = refs["background-gallery-backdrop"];
+    backdrop.classList.remove("is-closing");
+    backdrop.classList.remove("is-hidden");
+    backdrop.classList.remove("is-opening");
+    void backdrop.offsetWidth;
+    backdrop.classList.add("is-opening");
+    setTimeout(() => backdrop.classList.remove("is-opening"), 240);
+  }
+
+  function closeBackgroundGallery() {
+    const backdrop = refs["background-gallery-backdrop"];
+    if (backdrop.classList.contains("is-hidden")) return;
+    backdrop.classList.remove("is-opening");
+    backdrop.classList.remove("is-closing");
+    void backdrop.offsetWidth;
+    backdrop.classList.add("is-closing");
+    setTimeout(() => {
+      backdrop.classList.add("is-hidden");
+      backdrop.classList.remove("is-closing");
+    }, 230);
+  }
+
   function updateBottomNavTone(scene) {
     const token = ++bottomNavToneToken;
     const fallbackTone = scene.ink === "light" ? "light" : "dark";
@@ -656,8 +1304,14 @@
     refs["home-screen"].dataset.navTone = cachedTone || fallbackTone;
     if (cachedTone) return;
 
-    const image = new Image();
-    image.onload = () => {
+    let image = sceneImageCache.get(scene.file);
+    if (!image) {
+      image = new Image();
+      image.decoding = "async";
+      image.src = scene.file;
+      sceneImageCache.set(scene.file, image);
+    }
+    const analyzeTone = () => {
       try {
         const viewportWidth = Math.max(1, window.innerWidth);
         const viewportHeight = Math.max(1, window.innerHeight);
@@ -706,7 +1360,8 @@
         if (token === bottomNavToneToken) refs["home-screen"].dataset.navTone = tone;
       } catch (_) {}
     };
-    image.src = scene.file;
+    if (image.complete && image.naturalWidth > 0) analyzeTone();
+    else image.addEventListener("load", analyzeTone, { once: true });
   }
 
   function renderHome() {
@@ -715,45 +1370,20 @@
       const record = cardRecord(id);
       return !record.learnedDate && !record.mastered;
     });
-    const earlyLearnCount = cards.filter((card) => {
-      const record = cardRecord(card.id);
-      return !record.learnedDate && !record.mastered;
-    }).length;
-    const due = dueCards();
-    const learnActive = state.active?.type === "learn";
-    const reviewActive = state.active?.type === "review";
+    const reviewBacklog = reviewBacklogCount();
+    const reviewQuota = reviewQuotaRemaining();
 
-    if (!cards.length) {
-      refs["learn-meta"].textContent = "短语库为空";
-      refs["learn-status"].textContent = "—";
-      refs["learn-status"].className = "entry-status";
-    } else if (state.active?.type === "learn") {
-      refs["learn-meta"].textContent = `继续 · ${state.active.totalCards.length} 条`;
-      refs["learn-status"].textContent = "继续";
-      refs["learn-status"].className = "entry-status number";
-    } else if (newRemaining.length) {
-      refs["learn-meta"].textContent = `今日新学 ${newRemaining.length} 条`;
-      refs["learn-status"].textContent = "●";
-      refs["learn-status"].className = "entry-status";
-    } else if (earlyLearnCount) {
-      refs["learn-meta"].textContent = "今日目标完成 · 可提前学习";
-      refs["learn-status"].textContent = "＋";
-      refs["learn-status"].className = "entry-status number";
-    } else {
-      refs["learn-meta"].textContent = learnedCards().length === cards.length ? "全部短语已学完" : "今日新学已完成";
-      refs["learn-status"].textContent = "✓";
-      refs["learn-status"].className = "entry-status";
-    }
+    refs["learn-meta"].textContent = newRemaining.length
+      ? String(newRemaining.length)
+      : "✓";
+    refs["learn-status"].textContent = "";
+    refs["learn-status"].className = "entry-status is-hidden";
 
-    if (state.active?.type === "review") {
-      refs["review-meta"].textContent = `继续 · ${state.active.totalCards.length} 条`;
-      refs["review-status"].textContent = "继续";
-      refs["review-status"].className = "entry-status number";
-    } else {
-      refs["review-meta"].textContent = `${due.length} 条待复习`;
-      refs["review-status"].textContent = due.length ? String(due.length) : "✓";
-      refs["review-status"].className = due.length ? "entry-status number" : "entry-status";
-    }
+    refs["review-meta"].textContent = !reviewBacklog || !reviewQuota
+      ? "✓"
+      : String(reviewBacklog);
+    refs["review-status"].textContent = "";
+    refs["review-status"].className = "entry-status is-hidden";
 
     applyHomeScene();
   }
@@ -784,8 +1414,75 @@
     refs["streak-copy"].textContent = `连续签到 ${state.stats.streak} 天 ›`;
     refs["pref-autospeak"].checked = state.settings.autoSpeak;
     refs["pref-ignorecase"].checked = state.settings.ignoreCase;
+    refs["review-intensity"].querySelectorAll("[data-review-intensity]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.reviewIntensity === state.settings.reviewIntensity);
+    });
+    const activeProgressTab = refs["progress-tabs"]?.dataset.activeTab
+      || refs["progress-tabs"]?.querySelector("[data-progress-tab].active")?.dataset.progressTab
+      || "learning";
+    syncProgressTabUI(activeProgressTab);
     renderCalendar();
     renderHistory();
+    requestAnimationFrame(updateProgressStageHeight);
+  }
+
+  function syncProgressTabUI(tab) {
+    const controls = refs["progress-tabs"];
+    if (!controls) return;
+    controls.dataset.activeTab = tab;
+    if (refs["progress-tab-stage"]) refs["progress-tab-stage"].dataset.activeTab = tab;
+    controls.querySelectorAll("[data-progress-tab]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.progressTab === tab);
+    });
+    ["learning", "preferences"].forEach((name) => {
+      const panel = refs[`progress-${name}`];
+      if (!panel) return;
+      const active = name === tab;
+      panel.setAttribute("aria-hidden", String(!active));
+      panel.inert = !active;
+    });
+  }
+
+  function updateProgressStageHeight() {
+    const stage = refs["progress-tab-stage"];
+    const controls = refs["progress-tabs"];
+    if (!stage || !controls || progressTabSwitching) return;
+    const tab = controls.dataset.activeTab || "learning";
+    const panel = refs[`progress-${tab}`];
+    if (!panel || !panel.offsetHeight) return;
+    stage.style.height = `${panel.offsetHeight}px`;
+  }
+
+  function switchProgressTab(tab) {
+    const controls = refs["progress-tabs"];
+    const stage = refs["progress-tab-stage"];
+    const track = refs["progress-tab-track"];
+    if (!controls || !stage || !track) return;
+    const tabs = [...controls.querySelectorAll("[data-progress-tab]")];
+    const currentTab = controls.dataset.activeTab
+      || controls.querySelector("[data-progress-tab].active")?.dataset.progressTab
+      || "learning";
+    if (tab === currentTab || progressTabSwitching) return;
+    const nextIndex = tabs.findIndex((button) => button.dataset.progressTab === tab);
+    if (nextIndex < 0) return;
+    const source = refs[`progress-${currentTab}`];
+    const target = refs[`progress-${tab}`];
+    if (!source || !target) return;
+    progressTabSwitching = true;
+    stage.style.height = `${Math.max(source.offsetHeight, target.offsetHeight)}px`;
+    const finish = (event) => {
+      if (event && (event.target !== track || event.propertyName !== "transform")) return;
+      track.removeEventListener("transitionend", finish);
+      progressTabSwitching = false;
+      requestAnimationFrame(updateProgressStageHeight);
+    };
+    track.addEventListener("transitionend", finish);
+    setTimeout(() => {
+      if (progressTabSwitching) finish();
+    }, 340);
+    syncProgressTabUI(tab);
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) finish();
   }
 
   function renderCalendar() {
@@ -813,12 +1510,19 @@
     if (!container) return;
     const labels = {
       learn: "新学",
+      "early-learn": "提前学",
       review: "复习",
+      listen: "随身听",
       practice: "练习",
       spell: "拼写",
       dictation: "听写"
     };
-    const history = state.history || [];
+    const seenTypes = new Set();
+    const history = (state.history || []).filter((item) => {
+      if (seenTypes.has(item.type)) return false;
+      seenTypes.add(item.type);
+      return true;
+    });
     if (!history.length) {
       container.innerHTML = `<p class="history-empty">完成或暂停一次学习后，这里会显示时间和成绩。</p>`;
       return;
@@ -832,7 +1536,7 @@
         <div class="history-row">
           <span class="history-type">${labels[item.type] || "学习"}</span>
           <span><b>${item.count} 条</b><small>${time}</small></span>
-          <span class="${item.completed ? "done" : ""}">${item.completed ? "已完成" : "已暂停"} · ${item.accuracy}%</span>
+          <span class="${item.completed ? "done" : ""}">${item.completed ? "已完成" : `进度 ${item.progress || 0}%`} · 正确率 ${item.accuracy}%</span>
         </div>`;
     }).join("");
   }
@@ -904,6 +1608,25 @@
       restoreButton.addEventListener("click", restoreDeletedPhrases);
       refs["phrase-list"].append(restoreButton);
     }
+    requestAnimationFrame(() => syncLibraryFilterIndicator(libraryIndicatorReady));
+  }
+
+  function syncLibraryFilterIndicator(animate = true) {
+    const container = refs["library-filters"];
+    const indicator = refs["filter-tab-indicator"];
+    const active = container?.querySelector("button.active");
+    if (!container || !indicator || !active || !active.offsetWidth) return;
+    if (!libraryIndicatorReady || !animate) indicator.classList.add("no-transition");
+    indicator.style.width = `${active.offsetWidth}px`;
+    indicator.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+    const targetScroll = active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2;
+    if (animate && libraryIndicatorReady) {
+      container.scrollTo({ left: Math.max(0, targetScroll), behavior: "smooth" });
+    } else {
+      container.scrollLeft = Math.max(0, targetScroll);
+    }
+    libraryIndicatorReady = true;
+    requestAnimationFrame(() => indicator.classList.remove("no-transition"));
   }
 
   function openLibrary(mode, fromContent) {
@@ -935,12 +1658,19 @@
     translationRequestId += 1;
     translationManuallyEdited = false;
     addPhraseSubmitting = false;
+    batchAddRunId += 1;
     refs["add-phrase-form"].reset();
+    refs["batch-phrase-form"].reset();
     refs["add-phrase-error"].classList.add("is-hidden");
     refs["add-phrase-error"].textContent = "";
     refs["add-phrase-submit"].disabled = false;
     refs["add-phrase-submit"].textContent = "保存到词库";
-    setTranslationStatus("保存时会自动生成 3 条生动例句，并逐句翻译。");
+    refs["batch-phrase-submit"].disabled = false;
+    refs["batch-phrase-submit"].textContent = "批量保存";
+    refs["batch-phrase-error"].classList.add("is-hidden");
+    refs["batch-phrase-status"].textContent = "";
+    setAddMode("single");
+    setTranslationStatus("保存时会自动生成至少 3 条生动例句，并逐句翻译。");
     refs["add-phrase-backdrop"].classList.remove("is-hidden");
     setTimeout(() => refs["add-phrase-english"].focus(), 80);
   }
@@ -949,10 +1679,25 @@
     clearTimeout(translationDebounceTimer);
     translationController?.abort();
     translationRequestId += 1;
+    batchAddRunId += 1;
     refs["add-phrase-submit"].disabled = false;
     refs["add-phrase-submit"].textContent = "保存到词库";
+    refs["batch-phrase-submit"].disabled = false;
+    refs["batch-phrase-submit"].textContent = "批量保存";
     addPhraseSubmitting = false;
     refs["add-phrase-backdrop"].classList.add("is-hidden");
+  }
+
+  function setAddMode(mode) {
+    const batch = mode === "batch";
+    refs["add-mode-single"].classList.toggle("active", !batch);
+    refs["add-mode-batch"].classList.toggle("active", batch);
+    refs["add-mode-single"].setAttribute("aria-selected", String(!batch));
+    refs["add-mode-batch"].setAttribute("aria-selected", String(batch));
+    refs["add-phrase-form"].classList.toggle("is-hidden", batch);
+    refs["batch-phrase-form"].classList.toggle("is-hidden", !batch);
+    if (batch) setTimeout(() => refs["batch-phrase-input"].focus(), 60);
+    else setTimeout(() => refs["add-phrase-english"].focus(), 60);
   }
 
   function setTranslationStatus(message, tone = "") {
@@ -1078,13 +1823,15 @@
   }
 
   async function requestGeneratedExamples(phrase, meaning) {
+    const exampleCount = clamp(getMeaningSenses(meaning).length, 3, 6, 3);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 14000);
     try {
       const prompt = [
-        `Write exactly three vivid, natural English example sentences that correctly use the phrase "${phrase}", and translate every sentence into natural Simplified Chinese.`,
+        `Write exactly ${exampleCount} vivid, natural English example sentences that correctly use the phrase "${phrase}", and translate every sentence into natural Simplified Chinese.`,
         `Its Chinese meaning is "${meaning}".`,
         "Use three different everyday situations.",
+        "If the Chinese meaning contains multiple senses separated by semicolons, cover as many different senses as possible.",
         "Keep each sentence between 8 and 20 words.",
         'Return only valid JSON in this format: {"examples":[{"sentence":"English sentence","translation":"中文翻译"}]}'
       ].join(" ");
@@ -1106,7 +1853,7 @@
           translation: normalizeExampleSentence(example?.translation)
         }))
         .filter((example) => example.sentence.length >= 12)
-        .slice(0, 3);
+        .slice(0, exampleCount);
     } finally {
       clearTimeout(timeout);
     }
@@ -1114,6 +1861,7 @@
 
   async function generateVividExamples(phrase, meaning, seedSentence) {
     const cacheKey = phrase.trim().toLowerCase();
+    const targetCount = clamp(getMeaningSenses(meaning).length, 3, 6, 3);
     const examples = [];
     const addExample = (value, translation = "") => {
       const sentence = normalizeExampleSentence(value);
@@ -1128,19 +1876,24 @@
     if (seedSentence) addExample(seedSentence);
     let generated = exampleGenerationCache.get(cacheKey);
     if (!generated) {
-      try {
-        generated = await requestGeneratedExamples(phrase, meaning);
-      } catch (_) {
+      if (Date.now() >= exampleServiceCooldownUntil) {
+        try {
+          generated = await requestGeneratedExamples(phrase, meaning);
+        } catch (_) {
+          exampleServiceCooldownUntil = Date.now() + 45_000;
+          generated = [];
+        }
+      } else {
         generated = [];
       }
       if (generated.length) exampleGenerationCache.set(cacheKey, generated);
     }
     generated.forEach((example) => addExample(example.sentence, example.translation));
     buildFallbackExamples(phrase).forEach((sentence) => addExample(sentence));
-    return examples.slice(0, 3);
+    return examples.slice(0, targetCount);
   }
 
-  async function translateExampleEntries(examples, seedSentence, seedTranslation) {
+  async function translateExampleEntries(examples, seedSentence, seedTranslation, onProgress) {
     const entries = [];
     for (let index = 0; index < examples.length; index += 1) {
       const example = examples[index];
@@ -1149,7 +1902,8 @@
         ? seedTranslation.trim()
         : example.translation;
       if (!translation) {
-        setTranslationStatus(`正在翻译例句 ${index + 1}/${examples.length}…`);
+        if (onProgress) onProgress(index + 1, examples.length, sentence);
+        else setTranslationStatus(`正在翻译例句 ${index + 1}/${examples.length}…`);
         translation = await translateEnglishToChinese(sentence);
       }
       entries.push({ sentence, translation, target: "" });
@@ -1185,15 +1939,17 @@
 
     const id = `custom-${Date.now().toString(36)}-${randomInt(100000)}`;
     addPhraseSubmitting = true;
+    let generatedExampleCount = 0;
     refs["add-phrase-submit"].disabled = true;
     refs["add-phrase-submit"].textContent = "正在生成例句…";
-    setTranslationStatus("正在生成 3 条生动的语境例句…");
+    setTranslationStatus("正在生成生动的语境例句…");
 
     try {
       const sentences = await generateVividExamples(phrase, meaning, sentenceInput);
       if (sentences.length < 3) throw new Error("例句数量不足");
       refs["add-phrase-submit"].textContent = "正在翻译例句…";
       const exampleEntries = await translateExampleEntries(sentences, sentenceInput, translationInput);
+      generatedExampleCount = exampleEntries.length;
       const primaryExample = exampleEntries[0];
       refs["add-phrase-translation"].value = primaryExample.translation;
       customCards.push(normalizeCustomCard({
@@ -1213,7 +1969,7 @@
         refreshCardIndex();
         throw new Error("保存短语失败");
       }
-      setTranslationStatus("已生成 3 条例句并完成逐句翻译。", "success");
+      setTranslationStatus(`已生成 ${exampleEntries.length} 条例句并完成逐句翻译。`, "success");
     } catch (_) {
       setTranslationStatus("例句或翻译生成失败，请检查网络后重试。", "error");
       addPhraseSubmitting = false;
@@ -1223,7 +1979,10 @@
     }
 
     cardRecord(id);
-    state.daily.newIds = [id, ...state.daily.newIds.filter((cardId) => cardId !== id)].slice(0, dailyNewTarget());
+    state.daily.newIds = orderNewCardIds([
+      ...state.daily.newIds,
+      id
+    ]).slice(0, dailyNewTarget());
     libraryState.filter = "all";
     libraryState.search = "";
     refs["library-search"].value = "";
@@ -1234,7 +1993,137 @@
     renderHome();
     renderContent();
     renderLibrary();
-    showToast(`已添加：${phrase} · 3 条例句`);
+    showToast(`已添加：${phrase} · ${generatedExampleCount} 条例句`);
+  }
+
+  function parseBatchPhraseRows(raw) {
+    const valid = [];
+    const seen = new Set(
+      [...builtInCards, ...customCards].map((card) => card.phrase.trim().toLowerCase())
+    );
+    let invalid = 0;
+    let duplicates = 0;
+    String(raw || "").split(/\r?\n/).forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) return;
+      const parts = trimmed
+        .split(/\t|\||｜|,|，/)
+        .map((part) => part.trim().replace(/^["']|["']$/g, ""));
+      const phrase = parts[0] || "";
+      const meaning = parts[1] || "";
+      if (!phrase || !meaning) {
+        invalid += 1;
+        return;
+      }
+      const key = phrase.toLowerCase();
+      if (seen.has(key)) {
+        duplicates += 1;
+        return;
+      }
+      seen.add(key);
+      valid.push({ phrase, meaning });
+    });
+    return { valid, invalid, duplicates };
+  }
+
+  function updateBatchPreview() {
+    const parsed = parseBatchPhraseRows(refs["batch-phrase-input"].value);
+    const parts = [
+      `可添加 ${parsed.valid.length} 条`,
+      parsed.duplicates ? `重复跳过 ${parsed.duplicates} 条` : "",
+      parsed.invalid ? `格式错误 ${parsed.invalid} 条` : ""
+    ].filter(Boolean);
+    refs["batch-phrase-status"].textContent = refs["batch-phrase-input"].value.trim()
+      ? parts.join(" · ")
+      : "";
+    refs["batch-phrase-error"].classList.add("is-hidden");
+  }
+
+  async function addBatchPhrases() {
+    if (addPhraseSubmitting) return;
+    const parsed = parseBatchPhraseRows(refs["batch-phrase-input"].value);
+    if (!parsed.valid.length) {
+      refs["batch-phrase-error"].textContent = parsed.duplicates
+        ? "这些短语已经在词库中。"
+        : "没有识别到有效短语，请按“短语 | 释义”的格式填写。";
+      refs["batch-phrase-error"].classList.remove("is-hidden");
+      return;
+    }
+
+    const runId = ++batchAddRunId;
+    addPhraseSubmitting = true;
+    refs["batch-phrase-submit"].disabled = true;
+    refs["batch-phrase-error"].classList.add("is-hidden");
+    let added = 0;
+    let failed = 0;
+    const newIds = [];
+
+    for (let index = 0; index < parsed.valid.length; index += 1) {
+      if (runId !== batchAddRunId) return;
+      const item = parsed.valid[index];
+      refs["batch-phrase-submit"].textContent = `处理中 ${index + 1}/${parsed.valid.length}`;
+      refs["batch-phrase-status"].textContent = `正在生成：${item.phrase}`;
+      const id = `custom-${Date.now().toString(36)}-${randomInt(100000)}`;
+      try {
+        const sentences = await generateVividExamples(item.phrase, item.meaning, "");
+        if (sentences.length < 3) throw new Error("例句数量不足");
+        const exampleEntries = await translateExampleEntries(
+          sentences,
+          "",
+          "",
+          (current, total) => {
+            refs["batch-phrase-status"].textContent = `正在翻译 ${item.phrase}（${current}/${total}）`;
+          }
+        );
+        if (runId !== batchAddRunId) return;
+        const primaryExample = exampleEntries[0];
+        customCards.push(normalizeCustomCard({
+          id,
+          phrase: item.phrase,
+          target: item.phrase,
+          sentence: primaryExample.sentence,
+          translation: primaryExample.translation,
+          examples: exampleEntries.slice(1),
+          meaning: item.meaning,
+          source: "批量添加",
+          createdAt: Date.now()
+        }));
+        refreshCardIndex();
+        if (!saveCustomCards()) {
+          customCards = customCards.filter((card) => card.id !== id);
+          refreshCardIndex();
+          throw new Error("保存失败");
+        }
+        cardRecord(id);
+        newIds.push(id);
+        added += 1;
+      } catch (_) {
+        failed += 1;
+      }
+    }
+
+    if (runId !== batchAddRunId) return;
+    state.daily.newIds = orderNewCardIds([
+      ...state.daily.newIds,
+      ...newIds
+    ]).slice(0, dailyNewTarget());
+    libraryState.ids = cards.map((card) => card.id);
+    saveState();
+    renderHome();
+    renderContent();
+    renderProgress();
+    renderLibrary();
+    addPhraseSubmitting = false;
+    refs["batch-phrase-submit"].disabled = false;
+    refs["batch-phrase-submit"].textContent = "批量保存";
+    refs["batch-phrase-input"].value = "";
+    refs["batch-phrase-status"].textContent = [
+      `成功 ${added} 条`,
+      parsed.duplicates ? `重复跳过 ${parsed.duplicates} 条` : "",
+      parsed.invalid ? `格式错误 ${parsed.invalid} 条` : "",
+      failed ? `例句生成失败 ${failed} 条` : ""
+    ].filter(Boolean).join(" · ");
+    showToast(`批量添加完成：成功 ${added} 条`);
   }
 
   function applyDailyNewCount(value) {
@@ -1244,24 +2133,19 @@
       ...state.daily.completedIds,
       ...(state.active?.totalCards || [])
     ]);
-    let queue = state.daily.newIds.filter((id) => cardMap.has(id) && !cardRecord(id).mastered);
-    if (queue.length > target) {
-      const protectedQueue = queue.filter((id) => protectedIds.has(id));
-      const remainingSlots = Math.max(0, target - protectedQueue.length);
-      const optionalQueue = queue.filter((id) => !protectedIds.has(id)).slice(0, remainingSlots);
-      queue = queue.filter((id) => protectedQueue.includes(id) || optionalQueue.includes(id));
-    }
+    const currentIds = state.daily.newIds.filter(
+      (id) => cardMap.has(id) && !cardRecord(id).mastered
+    );
+    const protectedQueue = currentIds.filter((id) => protectedIds.has(id));
+    const remainingQueue = orderNewCardIds(
+      currentIds.filter((id) => !protectedIds.has(id))
+    );
+    let queue = [...new Set([...protectedQueue, ...remainingQueue])].slice(0, target);
     if (queue.length < target) {
       const queued = new Set(queue);
-      const unseen = shuffle(cards.filter((card) =>
-        !cardRecord(card.id).learnedDate
-        && !cardRecord(card.id).mastered
-        && !queued.has(card.id)
-        && !protectedIds.has(card.id)
-      ));
-      queue.push(...unseen.slice(0, target - queue.length).map((card) => card.id));
+      queue.push(...rankNewCards(queued).slice(0, target - queue.length));
     }
-    state.daily.newIds = queue.slice(0, target);
+    state.daily.newIds = orderNewCardIds(queue).slice(0, target);
     saveState();
     renderHome();
     renderContent();
@@ -1272,7 +2156,7 @@
   function openDetailFromLibrary(id) {
     detailState = { cardId: id, mode: "view", returnScreen: "library-screen" };
     renderDetail();
-    navigate("detail-screen");
+    navigate("detail-screen", true, "forward", "slide");
   }
 
   function startNewSession(type, ids) {
@@ -1280,12 +2164,15 @@
       showToast(type === "review" ? "今天没有到期复习内容" : "今天没有新的短语");
       return;
     }
+    const orderedIds = type === "learn" || type === "early-learn" || type === "review"
+      ? ids.slice()
+      : shuffle(ids);
     const active = {
       sessionKey: `session-${Date.now()}-${randomInt(100000)}`,
       date: todayKey(),
       type,
       totalCards: ids.slice(),
-      events: shuffle(ids).map((cardId) => ({ cardId, stage: 1 })),
+      events: orderedIds.map((cardId) => ({ cardId, stage: 1 })),
       detailHistory: [],
       lastQuizEvent: null,
       currentEvent: null,
@@ -1294,23 +2181,26 @@
       attempts: 0,
       correctAttempts: 0,
       sessionMistakes: {},
+      reviewResults: {},
+      reviewOrigins: {},
+      reviewSpellingIds: [],
       pendingOutcome: null,
       phase: "quiz",
       detailCardId: null,
       spelling: null,
       startedAt: Date.now(),
-      returnScreen: visibleScreen()
+      returnScreen: visibleScreen(),
+      returnPath: navigationStack.slice()
     };
     state.suspendedActive = null;
     state.directSpellingReturn = null;
     state.active = active;
     saveState();
-    navigate("quiz-screen");
     nextQuizEvent();
   }
 
   function startLearn() {
-    if (state.active?.type === "learn") {
+    if (state.active?.type === "learn" || state.active?.type === "early-learn") {
       resumeActive();
       return;
     }
@@ -1346,7 +2236,7 @@
   function startPendingEarlyLearn() {
     const ids = pendingEarlyLearnIds.slice();
     closeEarlyLearnPrompt();
-    if (ids.length) startNewSession("learn", ids);
+    if (ids.length) startNewSession("early-learn", ids);
   }
 
   function startReview() {
@@ -1354,31 +2244,43 @@
       resumeActive();
       return;
     }
-    startNewSession("review", dueCards().map((card) => card.id));
+    const ids = reviewCardsForToday().map((card) => card.id);
+    if (!ids.length) {
+      const tomorrow = tomorrowReviewCount();
+      showToast(tomorrow
+        ? `明天要复习 ${tomorrow} 条短语`
+        : "明天暂无到期复习短语");
+      return;
+    }
+    startNewSession("review", ids);
   }
 
   function resumeActive() {
     const active = state.active;
     if (!active) return;
     if (active.phase === "spelling") {
-      navigate("spelling-screen");
+      navigate("spelling-screen", false);
       renderSpelling();
     } else if (active.phase === "detail" && active.detailCardId) {
       detailState = { cardId: active.detailCardId, mode: "session", returnScreen: "quiz-screen" };
       renderDetail();
-      navigate("detail-screen");
+      navigate("detail-screen", false);
     } else {
-      navigate("quiz-screen");
+      navigate("quiz-screen", false);
       renderQuiz();
     }
   }
 
-  function nextQuizEvent() {
+  function nextQuizEvent(direction) {
     const active = state.active;
     if (!active) return;
     if (!active.events.length) {
       if (active.completedStageIds.length >= active.totalCards.length) {
-        beginSpelling();
+        if (active.type === "review" && !active.reviewSpellingIds?.length) {
+          completeSession();
+        } else {
+          beginSpelling();
+        }
       } else {
         const unfinishedIds = active.totalCards.filter(
           (id) => !active.completedStageIds.includes(id) && cardMap.has(id)
@@ -1401,7 +2303,7 @@
     active.phase = "quiz";
     active.pendingOutcome = null;
     saveState();
-    navigate("quiz-screen", false);
+    navigate("quiz-screen", false, direction);
     renderQuiz();
   }
 
@@ -1419,10 +2321,19 @@
     const card = cardMap.get(event.cardId);
     active.lastQuizEvent = { cardId: event.cardId, stage: event.stage };
     syncCardStateButtons("quiz", card);
-    const currentIndex = active.events.length
-      ? active.totalCards.length - Math.min(active.events.length, active.totalCards.length)
-      : active.totalCards.length;
+    const currentIndex = active.type === "review"
+      ? active.completedStageIds.length
+      : active.events.length
+        ? active.totalCards.length - Math.min(active.events.length, active.totalCards.length)
+        : active.totalCards.length;
     refs["quiz-count"].textContent = `${currentIndex}/${active.totalCards.length}`;
+    if (active.type === "review") {
+      if (event.stage === 1) renderReviewRecall(card);
+      if (event.stage === 2) renderReviewMeaning(card);
+      if (event.stage === 3) renderReviewEnglish(card);
+      if (event.stage === 4) renderReviewChinese(card);
+      return;
+    }
     if (active.pendingOutcome) {
       renderStage1Feedback(card, active.pendingOutcome);
       return;
@@ -1432,6 +2343,239 @@
     if (event.stage === 3) renderStage3(card);
   }
 
+  function renderReviewRecall(card) {
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage review-recall-stage">
+        <p class="review-stage-label">第 1 阶段 · 快速回忆</p>
+        <h1 class="quiz-word">${esc(card.phrase)}</h1>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
+        <p class="review-recall-copy">瞬间想起词义选“认识”<br>思考后想起选“模糊”，完全想不起选“不认识”</p>
+        <div class="review-recall-actions">
+          <button type="button" data-review-result="known">认识<small>立即想起</small><i></i></button>
+          <button type="button" data-review-result="fuzzy">模糊<small>思考后想起</small><i></i></button>
+          <button type="button" data-review-result="forgot">不认识<small>留在第一阶段</small><i></i></button>
+        </div>
+      </div>`;
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelectorAll("[data-review-result]").forEach((button) => {
+      button.addEventListener("click", () => applyReviewStage(card, 1, button.dataset.reviewResult));
+    });
+    updateSpeechButtonStates();
+  }
+
+  function renderReviewMeaning(card) {
+    const distractors = shuffle(cards.filter((item) => item.id !== card.id)).slice(0, 3);
+    const options = shuffle([card, ...distractors]);
+    state.active.currentOptions = options.map((option) => option.id);
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage">
+        <p class="review-stage-label">第 2 阶段 · 中文选释义</p>
+        <h1 class="quiz-word">${esc(card.phrase)}</h1>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
+        <div class="meaning-options">
+          ${options.map((option) => `
+            <button class="meaning-option" type="button" data-review-option-id="${option.id}">
+              <small>phr.</small><strong>${esc(option.meaning)}</strong>
+            </button>
+          `).join("")}
+        </div>
+      </div>`;
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelectorAll("[data-review-option-id]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const correct = button.dataset.reviewOptionId === card.id;
+        if (correct) {
+          applyReviewStage(card, 2, true);
+        } else {
+          renderReviewMeaningFeedback(card, button.dataset.reviewOptionId);
+        }
+      });
+    });
+    updateSpeechButtonStates();
+  }
+
+  function renderReviewMeaningFeedback(card, selectedId) {
+    const optionIds = state.active.currentOptions?.length
+      ? state.active.currentOptions
+      : [card.id, ...shuffle(cards.filter((item) => item.id !== card.id)).slice(0, 3).map((item) => item.id)];
+    const options = optionIds.map((id) => cardMap.get(id)).filter(Boolean);
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage">
+        <p class="review-stage-label">第 2 阶段 · 中文选释义</p>
+        <h1 class="quiz-word">${esc(card.phrase)}</h1>
+        <p class="quiz-prompt">正确释义已标出。</p>
+        <div class="meaning-options">
+          ${options.map((option) => {
+            const classes = option.id === card.id ? "correct" : option.id === selectedId ? "wrong" : "dim";
+            return `<button class="meaning-option ${classes}" type="button" disabled>
+              <small>${option.id === card.id ? esc(card.phrase) : "phr."}</small>
+              <strong>${esc(option.meaning)}</strong>
+            </button>`;
+          }).join("")}
+        </div>
+        <button class="quiz-see-answer" type="button" data-review-continue>继续</button>
+      </div>`;
+    refs["quiz-body"].querySelector("[data-review-continue]")?.addEventListener("click", () => {
+      state.active.currentOptions = null;
+      applyReviewStage(card, 2, false);
+    });
+  }
+
+  function renderReviewContext(card) {
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage">
+        <p class="review-stage-label">第 3 阶段 · 语境理解</p>
+        <h1 class="quiz-word">${esc(card.phrase)}</h1>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
+        <button class="context-panel" type="button" data-play-sentence data-speech-key="sentence:${card.id}" aria-label="播放例句">
+          <p>${highlightText(card.sentence, card.target)}</p>
+          <p class="translation-hint is-hidden" data-translation>${esc(card.translation)}</p>
+        </button>
+        <button class="hint-button" type="button" data-review-hint aria-label="显示例句翻译">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M8.5 14.5A6 6 0 1 1 15.5 14.5c-1 .8-1.5 1.4-1.5 2.5h-4c0-1.1-.5-1.7-1.5-2.5Z"/></svg>
+        </button>
+        <p class="hint-caption">提示一下</p>
+        <div class="known-actions">
+          <button type="button" data-review-known="true">认识<span>能理解这句话</span></button>
+          <button type="button" data-review-known="false">不认识<span>继续下一阶段</span></button>
+        </div>
+      </div>`;
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelector("[data-play-sentence]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.sentence, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelector("[data-review-hint]")?.addEventListener("click", () => {
+      refs["quiz-body"].querySelector("[data-translation]")?.classList.remove("is-hidden");
+    });
+    refs["quiz-body"].querySelectorAll("[data-review-known]").forEach((button) => {
+      button.addEventListener("click", () => applyReviewStage(card, 3, button.dataset.reviewKnown === "true"));
+    });
+    updateSpeechButtonStates();
+  }
+
+  function renderReviewEnglish(card) {
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage review-recall-stage">
+        <p class="review-stage-label">第 3 阶段 · 看英文回忆</p>
+        <h1 class="quiz-word">${esc(card.phrase)}</h1>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
+        <p class="review-recall-copy">瞬间想起释义选“认识”<br>犹豫或想不起，会继续停留在第三阶段</p>
+        <div class="review-recall-actions">
+          <button type="button" data-review-result="known">认识<small>马上想起</small><i></i></button>
+          <button type="button" data-review-result="fuzzy">模糊<small>不太确定</small><i></i></button>
+          <button type="button" data-review-result="forgot">不认识<small>继续第三阶段</small><i></i></button>
+        </div>
+      </div>`;
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelectorAll("[data-review-result]").forEach((button) => {
+      button.addEventListener("click", () => applyReviewStage(card, 3, button.dataset.reviewResult));
+    });
+    updateSpeechButtonStates();
+  }
+
+  function renderReviewChinese(card) {
+    const meaningParts = getMeaningSenses(card.meaning)
+      .flatMap((sense) => sense.split(/[，,]/))
+      .map((part) => part.trim())
+      .filter(Boolean);
+    refs["quiz-body"].innerHTML = `
+      <div class="quiz-stage review-chinese-stage review-chinese-minimal">
+        <p class="review-stage-label">第 4 阶段 · 看中文回忆</p>
+        <div class="review-chinese-space" aria-hidden="true">
+          <span></span><span></span>
+        </div>
+        <p class="review-chinese-word">
+          <small>phr.</small>
+          ${meaningParts.map((part) => `<span>${esc(part)}</span>`).join("")}
+        </p>
+        <p class="review-recall-copy">看到中文释义后，瞬间想起英文短语选“认识”<br>模糊或不认识也会完成本阶段并进入拼写</p>
+        <div class="review-recall-actions">
+          <button type="button" data-review-result="known">认识<small>马上想起</small><i></i></button>
+          <button type="button" data-review-result="fuzzy">模糊<small>不太确定</small><i></i></button>
+          <button type="button" data-review-result="forgot">不认识<small>没有想起</small><i></i></button>
+        </div>
+      </div>`;
+    refs["quiz-body"].querySelectorAll("[data-review-result]").forEach((button) => {
+      button.addEventListener("click", () => applyReviewStage(card, 4, button.dataset.reviewResult));
+    });
+  }
+
+  function applyReviewStage(card, stage, result) {
+    const active = state.active;
+    if (!active) return;
+    const known = result === "known" || result === true;
+    const mistake = !known;
+    active.attempts += 1;
+    if (known) active.correctAttempts += 1;
+    recordActivity(known);
+    const record = cardRecord(card.id);
+    record.seen += 1;
+    record.lastSeen = Date.now();
+    active.reviewResults = active.reviewResults || {};
+    active.reviewOrigins = active.reviewOrigins || {};
+    let quality = active.reviewResults[card.id] ?? 5;
+
+    if (mistake) {
+      record.wrong += 1;
+      active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
+    }
+    if (stage === 1) {
+      active.reviewOrigins[card.id] = result;
+      quality = result === "known" ? 5 : result === "fuzzy" ? 3 : 1;
+    } else if (stage === 3 && known) {
+      quality = Math.max(quality, 4);
+    } else if (stage === 4) {
+      if (known) quality = Math.max(quality, 4);
+      else if (result === "fuzzy") quality = Math.min(quality, 2);
+      else quality = Math.min(quality, 1);
+    } else if (mistake) {
+      quality = Math.max(0, quality - 1);
+    }
+    active.reviewResults[card.id] = Math.max(0, Math.min(5, quality));
+    active.currentEvent = null;
+    active.pendingOutcome = null;
+    active.currentOptions = null;
+
+    if (stage === 1) {
+      if (known) {
+        if (!active.completedStageIds.includes(card.id)) active.completedStageIds.push(card.id);
+      } else {
+        insertEventWithGap({
+          cardId: card.id,
+          stage: result === "fuzzy" ? 2 : 1
+        });
+      }
+    } else if (stage === 2) {
+      insertEventWithGap({
+        cardId: card.id,
+        stage: result === true ? 3 : 2
+      });
+    } else if (stage === 3) {
+      insertEventWithGap({
+        cardId: card.id,
+        stage: known ? 4 : 3
+      });
+    } else if (stage === 4) {
+      if (!active.completedStageIds.includes(card.id)) {
+        active.completedStageIds.push(card.id);
+      }
+      active.reviewSpellingIds = active.reviewSpellingIds || [];
+      if (!active.reviewSpellingIds.includes(card.id)) {
+        active.reviewSpellingIds.push(card.id);
+      }
+    }
+    saveState();
+    nextQuizEvent();
+  }
+
   function renderStage1(card) {
     const distractors = shuffle(cards.filter((item) => item.id !== card.id)).slice(0, 3);
     const options = shuffle([card, ...distractors]);
@@ -1439,7 +2583,7 @@
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak>美 ♪</button><span>短语读音</span></div>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
         <p class="quiz-prompt">先回想短语含义再选择，想不起来 <button type="button" class="linkish" data-show-answer>「看答案」</button></p>
         <div class="meaning-options">
           ${options.map((option) => `
@@ -1449,11 +2593,14 @@
           `).join("")}
         </div>
       </div>`;
-    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.phrase));
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
     refs["quiz-body"].querySelector("[data-show-answer]")?.addEventListener("click", () => markStage1(card, null));
     refs["quiz-body"].querySelectorAll("[data-option-id]").forEach((button) => {
       button.addEventListener("click", () => markStage1(card, button.dataset.optionId));
     });
+    updateSpeechButtonStates();
   }
 
   function markStage1(card, selectedId) {
@@ -1481,7 +2628,7 @@
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak>美 ♪</button><span>短语读音</span></div>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
         <p class="quiz-prompt">正确释义已标出，再把它放回语境里理解。</p>
         <div class="meaning-options">
           ${options.map((option) => {
@@ -1494,21 +2641,24 @@
         </div>
         <button class="quiz-see-answer" type="button" data-continue>继续</button>
       </div>`;
-    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.phrase));
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
     refs["quiz-body"].querySelector("[data-continue]")?.addEventListener("click", () => {
       state.active.pendingOutcome = null;
       state.active.currentOptions = null;
       applyStageOutcome(card, 1, false);
     });
+    updateSpeechButtonStates();
   }
 
   function renderStage2(card) {
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak>美 ♪</button><span>短语读音</span></div>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
         <p class="quiz-prompt">看例句，判断自己是否理解这句话。</p>
-        <button class="context-panel" type="button" data-play-sentence aria-label="播放例句">
+        <button class="context-panel" type="button" data-play-sentence data-speech-key="sentence:${card.id}" aria-label="播放例句">
           <p>${highlightText(card.sentence, card.target)}</p>
           <p class="translation-hint is-hidden" data-translation>${esc(card.translation)}</p>
         </button>
@@ -1524,8 +2674,12 @@
           <button type="button" data-known="false">不认识<span>回到第一阶段</span></button>
         </div>
       </div>`;
-    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.phrase));
-    refs["quiz-body"].querySelector("[data-play-sentence]")?.addEventListener("click", () => speak(card.sentence));
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["quiz-body"].querySelector("[data-play-sentence]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.sentence, event.currentTarget.dataset.speechKey);
+    });
     refs["quiz-body"].querySelector("[data-hint]")?.addEventListener("click", () => {
       refs["quiz-body"].querySelector("[data-translation]")?.classList.remove("is-hidden");
       refs["quiz-body"].querySelector("[data-hint-caption]").textContent = "例句翻译已显示";
@@ -1533,23 +2687,27 @@
     refs["quiz-body"].querySelectorAll("[data-known]").forEach((button) => {
       button.addEventListener("click", () => applyStageOutcome(card, 2, button.dataset.known === "true"));
     });
+    updateSpeechButtonStates();
   }
 
   function renderStage3(card) {
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak>美 ♪</button><span>无提示最后一关</span></div>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>无提示最后一关</span></div>
         <p class="last-stage-note">本短语最后一关：请在无提示的情况下判断</p>
         <div class="known-actions">
           <button type="button" data-known="true">认识<span>已经记住</span></button>
           <button type="button" data-known="false">不认识<span>回到第一阶段</span></button>
         </div>
       </div>`;
-    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", () => speak(card.phrase));
+    refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
     refs["quiz-body"].querySelectorAll("[data-known]").forEach((button) => {
       button.addEventListener("click", () => applyStageOutcome(card, 3, button.dataset.known === "true"));
     });
+    updateSpeechButtonStates();
   }
 
   function applyStageOutcome(card, stage, correct) {
@@ -1605,18 +2763,25 @@
     refs["next-from-detail"].textContent = detailState.mode === "session" ? "下一词" : "返回列表";
     refs["detail-content"].innerHTML = `
       <h1 class="detail-word">${esc(card.phrase)}</h1>
-      <div class="detail-meta"><button type="button" data-detail-speak>美 ♪</button><span>短语发音</span></div>
+      <div class="detail-meta"><button type="button" data-detail-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语发音</span></div>
       <p class="detail-meaning"><b>phr.</b><span>${esc(card.meaning)}</span></p>
       <section class="detail-examples" aria-label="例句">
-        <header class="detail-examples-header"><strong>例句</strong><span>${examples.length} 条 · 点击播放并查看</span></header>
+        <header class="detail-examples-header"><strong>例句</strong><span>${examples.length} 条 · 点击文字查看例句卡</span></header>
         ${examples.map((example, index) => `
-          <button class="detail-example" type="button" data-open-example="${index}">
-            <span class="detail-example-index">0${index + 1}</span>
-            <span class="detail-example-copy">
+          <div class="detail-example">
+            <span class="detail-example-side">
+              <span class="detail-example-index">0${index + 1}</span>
+              <button class="detail-example-play" type="button" data-play-example="${index}" data-speech-key="example:${card.id}:${index}" aria-label="播放例句">
+                <span class="play-shape" aria-hidden="true">▷</span>
+                <span class="stop-shape" aria-hidden="true">■</span>
+              </button>
+            </span>
+            <div class="detail-example-copy" data-open-example="${index}" role="button" tabindex="0" aria-label="查看例句详情">
+              ${example.meaningSense ? `<small class="detail-example-sense">${esc(example.meaningSense)}</small>` : ""}
               <p>${highlightText(example.sentence, example.target || card.target)}</p>
               <p>${esc(example.translation)}</p>
-            </span>
-          </button>
+            </div>
+          </div>
         `).join("")}
       </section>
       <div class="detail-tabs">
@@ -1629,9 +2794,24 @@
         ? '<button class="delete-phrase-button" type="button" data-delete-phrase>删除此短语</button>'
         : ""}`;
     renderDetailPanel("usage");
-    refs["detail-content"].querySelector("[data-detail-speak]")?.addEventListener("click", () => speak(card.phrase));
+    refs["detail-content"].querySelector("[data-detail-speak]")?.addEventListener("click", (event) => {
+      toggleSpeech(card.phrase, event.currentTarget.dataset.speechKey);
+    });
+    refs["detail-content"].querySelectorAll("[data-play-example]").forEach((button) => {
+      const example = examples[Number(button.dataset.playExample)];
+      if (!example) return;
+      button.addEventListener("click", () => {
+        toggleSpeech(example.sentence, button.dataset.speechKey);
+      });
+    });
     refs["detail-content"].querySelectorAll("[data-open-example]").forEach((button) => {
-      button.addEventListener("click", () => openExample(card, Number(button.dataset.openExample) || 0));
+      button.addEventListener("click", () => openExample(card, Number(button.dataset.openExample) || 0, false));
+      button.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openExample(card, Number(button.dataset.openExample) || 0, false);
+        }
+      });
     });
     refs["detail-content"].querySelectorAll("[data-detail-tab]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -1644,10 +2824,11 @@
     refs["detail-content"].querySelector("[data-delete-phrase]")?.addEventListener("click", () => {
       removePhraseFromLibrary(card.id);
     });
+    updateSpeechButtonStates();
     if (state.settings.autoSpeak) {
       setTimeout(() => {
         if (detailState?.cardId === card.id && visibleScreen() === "detail-screen") {
-          speak(card.phrase);
+          speak(card.phrase, null, null, `phrase:${card.id}`);
         }
       }, 260);
     }
@@ -1742,10 +2923,10 @@
 
     refreshCardIndex();
     const restoredUnlearnedIds = restoredIds.filter((id) => cardMap.has(id) && !cardRecord(id).learnedDate);
-    state.daily.newIds = [...new Set([
-      ...restoredUnlearnedIds,
-      ...state.daily.newIds.filter((id) => cardMap.has(id))
-    ])].slice(0, dailyNewTarget());
+    state.daily.newIds = orderNewCardIds([
+      ...state.daily.newIds.filter((id) => cardMap.has(id)),
+      ...restoredUnlearnedIds
+    ]).slice(0, dailyNewTarget());
     libraryState.ids = cards.map((card) => card.id);
     saveState();
     renderHome();
@@ -1759,7 +2940,7 @@
     if (!detailState) return;
     if (detailState.mode !== "session") {
       renderLibrary();
-      navigate(detailState.returnScreen || "library-screen", false);
+      navigate(detailState.returnScreen || "library-screen", false, "back", "slide");
       return;
     }
     const active = state.active;
@@ -1779,15 +2960,51 @@
       beginSpelling();
       return;
     }
+    nextQuizEvent("forward");
+  }
+
+  function returnFromSessionDetail() {
+    if (detailState?.mode !== "session") return false;
+    const active = state.active;
+    detailState = null;
+    if (!active) {
+      renderHome();
+      navigate("home-screen", false);
+      return true;
+    }
+    active.phase = "quiz";
+    active.detailCardId = null;
+    if (!active.currentEvent && active.events.length) {
+      active.currentEvent = active.events.shift();
+    }
+    if (active.currentEvent) {
+      saveState();
+      navigate("quiz-screen", false);
+      renderQuiz();
+      return true;
+    }
+    if (active.completedStageIds.length >= active.totalCards.length) {
+      saveState();
+      beginSpelling();
+      return true;
+    }
     nextQuizEvent();
+    return true;
   }
 
   function beginSpelling() {
     const active = state.active;
     if (!active) return;
+    const spellingIds = active.type === "review"
+      ? (active.reviewSpellingIds || [])
+      : active.totalCards;
+    if (!spellingIds.length) {
+      completeSession();
+      return;
+    }
     active.phase = "spelling";
     active.spelling = {
-      pending: active.totalCards.slice(),
+      pending: spellingIds.slice(),
       round: 1,
       roundIds: [],
       index: 0,
@@ -1948,6 +3165,13 @@
         recordActivity(false);
         cardRecord(card.id).wrong += 1;
         active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
+        if (active.type === "review") {
+          active.reviewResults = active.reviewResults || {};
+          active.reviewResults[card.id] = Math.max(
+            0,
+            (active.reviewResults[card.id] ?? 3) - 1
+          );
+        }
       }
       sp.mistake = true;
       renderSpellingComparison(input, card.phrase);
@@ -1990,20 +3214,29 @@
     }
     accumulateStudyTime(active);
     const now = Date.now();
-    if (active.type === "learn") {
+    if (active.type === "learn" || active.type === "early-learn") {
       active.totalCards.forEach((id) => {
         const record = cardRecord(id);
+        const mistakes = active.sessionMistakes[id] || 0;
+        const initialInterval = Math.max(
+          0.25,
+          reviewDelayDays(1, record.wrong, mistakes)
+        );
         record.learnedDate = todayKey();
         record.level = Math.max(1, record.level);
-        record.due = now + DAY_MS;
+        record.repetitions = 0;
+        record.intervalDays = initialInterval;
+        record.lastReviewedAt = now;
+        record.retention = 1;
+        record.due = now + initialInterval * DAY_MS;
         record.lastSeen = now;
         if (!state.daily.completedIds.includes(id)) state.daily.completedIds.push(id);
       });
     } else {
       active.totalCards.forEach((id) => {
         const record = cardRecord(id);
-        const mistakes = active.sessionMistakes[id] || 0;
-        scheduleNextReview(record, mistakes);
+        const quality = active.reviewResults?.[id] ?? 5;
+        scheduleNextReview(record, quality);
         if (!state.daily.reviewCompletedIds.includes(id)) state.daily.reviewCompletedIds.push(id);
       });
     }
@@ -2023,29 +3256,146 @@
     renderSummary(summary);
   }
 
-  function scheduleNextReview(record, mistakes) {
-    const intervals = [1, 2, 4, 7, 14, 30, 60, 120];
-    const baseDays = intervals[Math.min(record.level || 1, intervals.length - 1)];
-    record.level = mistakes
-      ? Math.max(0, record.level - 1)
-      : Math.min(7, (record.level || 1) + 1);
-    const penalty = 1 / (1 + record.wrong * 0.12 + mistakes * 0.24);
-    const delayDays = Math.max(0.25, baseDays * penalty);
-    record.due = Date.now() + delayDays * DAY_MS;
-    record.lastSeen = Date.now();
+  function scheduleNextReview(record, quality) {
+    const reviewedAt = Date.now();
+    const grade = clamp(Math.round(Number(quality)), 0, 5, 3);
+    const oldEase = clamp(Number(record.ease), 1.3, 4, 2.5);
+    const previousInterval = Math.max(1, Number(record.intervalDays) || 1);
+    const lastReviewedAt = Number(record.lastReviewedAt)
+      || Number(record.lastSeen)
+      || reviewedAt;
+    const elapsedDays = Math.max(0, (reviewedAt - lastReviewedAt) / DAY_MS);
+    const retention = ebbinghausRetention(elapsedDays, previousInterval);
+    record.ease = clamp(
+      oldEase + (0.1 - (5 - grade) * (0.08 + (5 - grade) * 0.02)),
+      1.3,
+      4,
+      oldEase
+    );
+    record.retention = retention;
+    if (grade < 3) {
+      record.repetitions = 0;
+      record.intervalDays = 1;
+      record.level = Math.max(0, (record.level || 0) - 1);
+    } else {
+      record.repetitions = Math.max(0, Number(record.repetitions) || 0) + 1;
+      let baseInterval = 1;
+      if (record.repetitions === 2) baseInterval = 6;
+      else if (record.repetitions > 2) {
+        baseInterval = Math.max(1, (record.intervalDays || 1) * record.ease);
+      }
+      const retentionFactor = clamp(
+        retention / EBBINGHAUS_TARGET_RETENTION,
+        0.7,
+        1.15,
+        1
+      );
+      record.intervalDays = Math.max(1, Math.round(baseInterval * retentionFactor));
+      record.level = Math.min(7, Math.max(1, record.repetitions));
+    }
+    record.lastQuality = grade;
+    record.lastReviewedAt = reviewedAt;
+    record.due = reviewedAt + Math.max(1, record.intervalDays) * DAY_MS;
+    record.lastSeen = reviewedAt;
+  }
+
+  function ebbinghausRetention(elapsedDays, intervalDays) {
+    const interval = Math.max(1, Number(intervalDays) || 1);
+    const stabilityDays = interval / -Math.log(EBBINGHAUS_TARGET_RETENTION);
+    return clamp(
+      Math.exp(-Math.max(0, elapsedDays) / stabilityDays),
+      0.01,
+      1,
+      1
+    );
+  }
+
+  function reviewDelayDays(baseDays, wrongCount, sessionMistakes) {
+    const mistakePressure = Math.min(3.2, wrongCount * 0.18 + sessionMistakes * 0.5);
+    return Math.max(0.25, baseDays / (1 + mistakePressure));
   }
 
   function renderSummary(summary) {
-    refs["summary-title"].textContent = summary.type === "review" ? "复习完成" : "今日新学完成";
+    refs["summary-title"].textContent = summary.type === "review"
+      ? "复习完成"
+      : summary.type === "early-learn"
+        ? "提前学习完成"
+        : "今日新学完成";
     refs["summary-copy"].textContent = summary.type === "review"
-      ? "复习结果已按遗忘曲线和错误次数安排下一次出现。"
+      ? "复习结果已按艾宾浩斯遗忘曲线与 SuperMemo 算法安排下一次出现。"
       : `${summary.count} 条新短语已通过三阶段学习和拼写验证。`;
     refs["summary-count"].textContent = String(summary.count);
     refs["summary-accuracy"].textContent = `${summary.accuracy}%`;
-    const due = dueCards().length;
-    refs["summary-again"].textContent = due ? `继续复习 ${due} 条` : "提前复习一组";
-    refs["summary-again"].dataset.hasDue = due ? "true" : "false";
+    const ready = reviewCardsForToday().length;
+    refs["summary-again"].textContent = ready ? `继续复习 ${ready} 条` : "提前复习一组";
+    refs["summary-again"].dataset.hasDue = ready ? "true" : "false";
     navigate("summary-screen", false);
+  }
+
+  function runExampleContentMotion(direction, update) {
+    if (!exampleState || exampleMotionLocked) return false;
+    exampleMotionLocked = true;
+    const token = ++exampleMotionToken;
+    const copy = document.querySelector(".example-copy");
+    if (!copy) {
+      update();
+      exampleMotionLocked = false;
+      return true;
+    }
+    copy.classList.remove("example-copy-enter-next", "example-copy-enter-prev");
+    update();
+    void copy.offsetWidth;
+    copy.classList.add(direction > 0 ? "example-copy-enter-next" : "example-copy-enter-prev");
+    setTimeout(() => {
+      copy.classList.remove("example-copy-enter-next", "example-copy-enter-prev");
+      if (token === exampleMotionToken) exampleMotionLocked = false;
+    }, 280);
+    return true;
+  }
+
+  function runExampleSheetMotion(direction, update) {
+    if (!exampleState || exampleMotionLocked) return false;
+    exampleMotionLocked = true;
+    const token = ++exampleMotionToken;
+    const sheet = document.querySelector(".example-sheet");
+    if (!sheet) {
+      exampleMotionLocked = false;
+      return false;
+    }
+    sheet.classList.remove("example-page-out-next", "example-page-out-prev", "example-page-in-next", "example-page-in-prev");
+    void sheet.offsetWidth;
+    sheet.classList.add(direction > 0 ? "example-page-out-next" : "example-page-out-prev");
+    setTimeout(() => {
+      if (token !== exampleMotionToken || !exampleState) return false;
+      sheet.classList.remove("example-page-out-next", "example-page-out-prev");
+      update();
+      sheet.classList.add(direction > 0 ? "example-page-in-next" : "example-page-in-prev");
+      setTimeout(() => {
+        sheet.classList.remove("example-page-in-next", "example-page-in-prev");
+        if (token === exampleMotionToken) exampleMotionLocked = false;
+      }, 280);
+    }, 210);
+    return true;
+  }
+
+  function renderExampleRow(card, index, playAudio = true) {
+    const examples = getCardExamples(card);
+    const safeIndex = clamp(index, 0, examples.length - 1, 0);
+    const example = examples[safeIndex];
+    if (!example) return null;
+    exampleState.index = safeIndex;
+    refs["example-sentence"].innerHTML = highlightText(example.sentence, example.target);
+    refs["example-translation"].textContent = example.translation;
+    refs["example-dots"].innerHTML = examples.map((_, dotIndex) => `<span class="${dotIndex === safeIndex ? "active" : ""}"></span>`).join("");
+    refs["example-index"].textContent = `${safeIndex + 1}/${examples.length}`;
+    const speechKey = `example-modal:${card.id}:${safeIndex}`;
+    refs["example-sentence"].dataset.speechKey = speechKey;
+    refs["example-sentence"].dataset.defaultSpeechLabel = "播放例句";
+    refs["example-sentence"].setAttribute("role", "button");
+    refs["example-sentence"].setAttribute("tabindex", "0");
+    updateSpeechButtonStates();
+    if (playAudio) speak(example.sentence, null, null, speechKey);
+    return example;
   }
 
   function openExample(card, index = 0, playAudio = true) {
@@ -2053,16 +3403,42 @@
     const safeIndex = clamp(index, 0, examples.length - 1, 0);
     const example = examples[safeIndex];
     if (!example) return;
-    exampleState = { card, index: safeIndex };
+    document.querySelector(".example-copy")?.classList.remove(
+      "example-copy-enter-next",
+      "example-copy-enter-prev"
+    );
+    document.querySelector(".example-sheet")?.classList.remove(
+      "example-page-out-next",
+      "example-page-out-prev",
+      "example-page-in-next",
+      "example-page-in-prev"
+    );
+    const definitionSenses = getMeaningSenses(card.meaning);
+    const matchedSenseIndex = definitionSenses.indexOf(example.meaningSense);
+    exampleState = {
+      card,
+      index: safeIndex,
+      definitionSenses,
+      definitionIndex: matchedSenseIndex >= 0 ? matchedSenseIndex : 0
+    };
     refs["example-source"].textContent = `${safeIndex === 0 ? "笔记原句" : "补充例句"} · ${card.source}`;
     refs["example-art"].style.backgroundImage = `url("${scenes[homeSceneIndex % scenes.length].file}")`;
-    refs["example-sentence"].innerHTML = highlightText(example.sentence, example.target);
-    refs["example-translation"].textContent = example.translation;
-    refs["example-dots"].innerHTML = examples.map((_, dotIndex) => `<span class="${dotIndex === safeIndex ? "active" : ""}"></span>`).join("");
     renderExampleDefinition(false);
-    refs["example-index"].textContent = `${safeIndex + 1}/${examples.length}`;
-    refs["example-backdrop"].classList.remove("is-hidden");
-    if (playAudio) speak(example.sentence);
+    renderExampleRow(card, safeIndex, false);
+    const reveal = () => {
+      const backdrop = refs["example-backdrop"];
+      backdrop.classList.remove("is-closing");
+      backdrop.classList.remove("is-hidden");
+      backdrop.classList.remove("is-opening");
+      void backdrop.offsetWidth;
+      backdrop.classList.add("is-opening");
+      setTimeout(() => backdrop.classList.remove("is-opening"), 240);
+      if (playAudio) {
+        const speechKey = `example-modal:${card.id}:${safeIndex}`;
+        speak(example.sentence, null, null, speechKey);
+      }
+    };
+    reveal();
   }
 
   function shiftExample(direction) {
@@ -2073,13 +3449,34 @@
       return;
     }
     const nextIndex = (exampleState.index + direction + examples.length) % examples.length;
-    openExample(exampleState.card, nextIndex);
+    runExampleContentMotion(direction, () => {
+      if (exampleState) renderExampleRow(exampleState.card, nextIndex);
+    }).catch(() => {});
+  }
+
+  function shiftExampleDefinition(direction) {
+    if (!exampleState) return;
+    const senses = exampleState.definitionSenses || getMeaningSenses(exampleState.card.meaning);
+    if (senses.length < 2) {
+      showToast("当前短语只有 1 个释义");
+      return;
+    }
+    const nextIndex = (exampleState.definitionIndex + direction + senses.length) % senses.length;
+    runExampleSheetMotion(direction, () => {
+      if (!exampleState) return;
+      exampleState.definitionIndex = nextIndex;
+      refs["example-source"].textContent = `释义 ${nextIndex + 1}/${senses.length} · ${exampleState.card.source}`;
+      renderExampleDefinition(true);
+    }).catch(() => {});
   }
 
   function renderExampleDefinition(show) {
     if (!exampleState) return;
+    const senses = exampleState.definitionSenses || getMeaningSenses(exampleState.card.meaning);
+    const definitionIndex = clamp(exampleState.definitionIndex, 0, Math.max(0, senses.length - 1), 0);
+    const definition = senses[definitionIndex] || exampleState.card.meaning;
     refs["example-definition"].innerHTML = show
-      ? `<b>phr.</b>${esc(exampleState.card.meaning)}`
+      ? `<small class="definition-page-count">释义 ${definitionIndex + 1}/${senses.length}</small><p><b>phr.</b>${esc(definition)}</p>`
       : `<button class="definition-reveal" type="button" data-show-definition>查看当前释义</button>`;
     refs["example-definition"].querySelector("[data-show-definition]")?.addEventListener("click", () => renderExampleDefinition(true));
   }
@@ -2106,7 +3503,7 @@
   }
 
   function openAudio(ids) {
-    audioState = { ids: ids.slice(), index: 0, playing: false };
+    audioState = { ids: ids.slice(), index: 0, playing: false, listenedCount: 0, historyRecorded: false };
     renderAudio();
     navigate("audio-screen");
   }
@@ -2135,6 +3532,10 @@
 
   function playAudioCurrent() {
     if (!audioState.ids.length) return;
+    if (!audioState.historyRecorded) {
+      audioState.historyRecorded = true;
+      recordModeHistory("listen", audioState.ids.length, 0, 100);
+    }
     audioState.playing = true;
     renderAudio();
     playNextAudioItem();
@@ -2152,6 +3553,10 @@
       speak(card.sentence, () => {
         if (!audioState.playing) return;
         audioState.index = (audioState.index + 1) % audioState.ids.length;
+        audioState.listenedCount = Math.min(
+          audioState.ids.length,
+          (audioState.listenedCount || 0) + 1
+        );
         renderAudio();
         setTimeout(() => {
           if (audioState.playing && visibleScreen() === "audio-screen") playNextAudioItem();
@@ -2160,10 +3565,29 @@
     }, stopOnFailure);
   }
 
-  function speak(text, onEnd, onError) {
+  function updateSpeechButtonStates() {
+    document.querySelectorAll("[data-speech-key]").forEach((button) => {
+      const active = Boolean(activeSpeechKey) && button.dataset.speechKey === activeSpeechKey;
+      if (!button.dataset.defaultSpeechLabel) {
+        button.dataset.defaultSpeechLabel = button.getAttribute("aria-label") || "播放";
+      }
+      button.classList.toggle("is-speaking", active);
+      button.setAttribute("aria-pressed", String(active));
+      button.setAttribute(
+        "aria-label",
+        active ? "停止播放" : button.dataset.defaultSpeechLabel
+      );
+    });
+  }
+
+  function speak(text, onEnd, onError, speechKey = null) {
     stopSpeaking();
     const token = speechPlaybackToken;
+    activeSpeechKey = speechKey;
+    updateSpeechButtonStates();
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      activeSpeechKey = null;
+      updateSpeechButtonStates();
       showToast("当前浏览器不支持系统语音");
       if (onError) onError();
       else onEnd?.();
@@ -2183,6 +3607,8 @@
       if (token !== speechPlaybackToken) return;
       speechStartTimer = null;
       window.speechSynthesis.cancel();
+      activeSpeechKey = null;
+      updateSpeechButtonStates();
       showToast("语音未能启动，请再次点击播放或发音按钮");
       if (onError) onError();
       else onEnd?.();
@@ -2196,12 +3622,16 @@
       if (token !== speechPlaybackToken) return;
       clearTimeout(speechStartTimer);
       speechStartTimer = null;
+      activeSpeechKey = null;
+      updateSpeechButtonStates();
       onEnd?.();
     };
     utterance.onerror = () => {
       if (token !== speechPlaybackToken) return;
       clearTimeout(speechStartTimer);
       speechStartTimer = null;
+      activeSpeechKey = null;
+      updateSpeechButtonStates();
       showToast("系统语音播放失败，请检查手机语音设置");
       if (onError) onError();
       else onEnd?.();
@@ -2209,18 +3639,36 @@
     window.speechSynthesis.speak(utterance);
   }
 
+  function toggleSpeech(text, speechKey, onEnd, onError) {
+    if (activeSpeechKey === speechKey) {
+      stopSpeaking();
+      return;
+    }
+    speak(text, onEnd, onError, speechKey);
+  }
+
   function stopSpeaking() {
     speechPlaybackToken += 1;
+    activeSpeechKey = null;
     if (speechStartTimer) {
       clearTimeout(speechStartTimer);
       speechStartTimer = null;
     }
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    updateSpeechButtonStates();
   }
 
   function stopAudioPlayback() {
     audioState.playing = false;
     stopSpeaking();
+    if (audioState.historyRecorded && audioState.ids.length) {
+      recordModeHistory(
+        "listen",
+        audioState.ids.length,
+        Math.round((audioState.listenedCount || 0) / audioState.ids.length * 100),
+        100
+      );
+    }
     if (refs["audio-play"]) refs["audio-play"].textContent = "播放";
   }
 
@@ -2306,11 +3754,26 @@
   }
 
   function openSettings() {
-    refs["settings-backdrop"].classList.remove("is-hidden");
+    const backdrop = refs["settings-backdrop"];
+    backdrop.classList.remove("is-closing");
+    backdrop.classList.remove("is-hidden");
+    backdrop.classList.remove("is-opening");
+    void backdrop.offsetWidth;
+    backdrop.classList.add("is-opening");
+    setTimeout(() => backdrop.classList.remove("is-opening"), 240);
   }
 
   function closeSettings() {
-    refs["settings-backdrop"].classList.add("is-hidden");
+    const backdrop = refs["settings-backdrop"];
+    if (backdrop.classList.contains("is-hidden")) return;
+    backdrop.classList.remove("is-opening");
+    backdrop.classList.remove("is-closing");
+    void backdrop.offsetWidth;
+    backdrop.classList.add("is-closing");
+    setTimeout(() => {
+      backdrop.classList.add("is-hidden");
+      backdrop.classList.remove("is-closing");
+    }, 230);
   }
 
   function showToast(message) {
@@ -2321,6 +3784,7 @@
   }
 
   function leaveSession() {
+    const leavingSpelling = visibleScreen() === "spelling-screen";
     if (state.active?.type === "direct-spell") {
       accumulateStudyTime(state.active);
       restoreAfterDirectSpelling(false);
@@ -2332,12 +3796,17 @@
       recordSessionHistory(state.active, false);
       saveState();
     }
-    if (navigationStack.includes(returnScreen)) {
-      goBack(returnScreen);
-    } else {
-      renderScreen(returnScreen);
-      showScreen(returnScreen);
-    }
+    const storedPath = Array.isArray(state.active?.returnPath)
+      ? state.active.returnPath.filter((screen) => screenIds.includes(screen))
+      : [];
+    if (storedPath[storedPath.length - 1] !== returnScreen) storedPath.length = 0;
+    navigationStack = returnScreen === "home-screen"
+      ? ["home-screen"]
+      : storedPath.length
+        ? storedPath
+        : ["home-screen", returnScreen];
+    renderScreen(returnScreen);
+    transitionScreen(returnScreen, "back", leavingSpelling ? "fade" : "slide");
   }
 
   function finishToHome(showMessage) {
@@ -2399,82 +3868,17 @@
     showToast(record.mastered ? "已标熟 · 不再进入新学与复习" : "已取消标熟");
   }
 
-  function openPreviousDetail() {
-    const active = state.active;
-    if (!active?.detailHistory?.length) {
-      showToast("还没有上一个短语详情");
-      return;
-    }
-    const cardId = active.detailHistory.pop();
-    if (!cardMap.has(cardId)) {
-      showToast("上一个短语已不在词库");
-      return;
-    }
-    active.phase = "detail";
-    active.detailCardId = cardId;
-    detailState = { cardId, mode: "session", returnScreen: "quiz-screen" };
-    saveState();
-    renderDetail();
-    navigate("detail-screen", false);
-  }
-
-  function returnToPreviousLearningStep() {
-    const screen = visibleScreen();
-    if (screen === "spelling-screen" && state.active?.type === "direct-spell") {
-      restoreAfterDirectSpelling(false);
-      return;
-    }
-    if (screen === "spelling-screen" && state.active?.spelling) {
-      const active = state.active;
-      const cardId = active.detailCardId || active.spelling.currentId;
-      if (!cardMap.has(cardId)) return;
-      active.phase = "detail";
-      active.detailCardId = cardId;
-      detailState = { cardId, mode: "session", returnScreen: "quiz-screen" };
-      saveState();
-      renderDetail();
-      navigate("detail-screen", false);
-      return;
-    }
-    if (screen === "detail-screen" && state.active?.lastQuizEvent) {
-      const active = state.active;
-      active.currentEvent = { ...active.lastQuizEvent };
-      active.phase = "quiz";
-      active.pendingOutcome = null;
-      active.currentOptions = null;
-      saveState();
-      renderQuiz();
-      navigate("quiz-screen", false);
-      return;
-    }
-    if (screen === "detail-screen" && detailState) {
-      const target = detailState.returnScreen || "library-screen";
-      if (target === "home-screen") renderHome();
-      else renderLibrary();
-      navigate(target, false);
-      return;
-    }
-    if (screen === "summary-screen" && cardMap.has(state.summaryReturnCardId)) {
-      detailState = { cardId: state.summaryReturnCardId, mode: "view", returnScreen: "home-screen" };
-      renderDetail();
-      navigate("detail-screen", false);
-      return;
-    }
-    if (screen === "quiz-screen") {
-      openPreviousDetail();
-      return;
-    }
-    showToast("当前已经是最早一步");
-  }
-
   function startDirectSpelling(cardId) {
     if (!cardMap.has(cardId)) return;
     const returnScreen = visibleScreen();
+    const resumeSuspended = returnScreen === "quiz-screen" || detailState?.mode === "session";
     state.suspendedActive = state.active ? JSON.parse(JSON.stringify(state.active)) : null;
     state.directSpellingReturn = {
       screen: returnScreen,
       detailCardId: detailState?.cardId || null,
-      detailReturnScreen: detailState?.returnScreen || null
+      detailReturnScreen: detailState?.returnScreen || null,
+      resumeSuspended,
+      navigationPath: navigationStack.slice()
     };
     startSpellingOnly([cardId], "direct-spell", returnScreen);
   }
@@ -2485,8 +3889,21 @@
     state.suspendedActive = null;
     state.directSpellingReturn = null;
     state.active = suspended || null;
+    navigationStack = Array.isArray(returnInfo.navigationPath)
+      ? returnInfo.navigationPath.filter((screen) => screenIds.includes(screen))
+      : ["home-screen"];
+    if (!navigationStack.length || navigationStack[0] !== "home-screen") {
+      navigationStack = ["home-screen"];
+    }
+    if (navigationStack.length === 1 && returnInfo.screen === "detail-screen") {
+      const detailParent = returnInfo.detailReturnScreen || "library-screen";
+      if (detailParent !== "home-screen") navigationStack.push(detailParent);
+      navigationStack.push("detail-screen");
+    } else if (navigationStack.length === 1 && returnInfo.screen && returnInfo.screen !== "home-screen") {
+      navigationStack.push(returnInfo.screen);
+    }
     saveState();
-    if (suspended) {
+    if (returnInfo.resumeSuspended && suspended) {
       resumeActive();
     } else if (returnInfo.screen === "detail-screen" && cardMap.has(returnInfo.detailCardId)) {
       detailState = {
@@ -2495,7 +3912,7 @@
         returnScreen: returnInfo.detailReturnScreen || "library-screen"
       };
       renderDetail();
-      showScreen("detail-screen");
+      transitionScreen("detail-screen", "back", "fade");
     } else {
       renderHome();
       renderContent();
@@ -2504,9 +3921,9 @@
         ? returnInfo.screen
         : "home-screen";
       renderScreen(target);
-      showScreen(target);
+      transitionScreen(target, "back", "fade");
     }
-    showToast(completed ? "拼写练习完成" : "已退出拼写练习");
+    if (completed) showToast("拼写练习完成");
   }
 
   function esc(value) {
@@ -2538,16 +3955,29 @@
     refs["review-button"].addEventListener("click", startReview);
     refs["featured-word"].addEventListener("click", () => {
       const scene = scenes[homeSceneIndex % scenes.length];
-      speak(scene.title);
+      toggleSpeech(scene.title, `scene:${scene.file}`);
       showToast(`${scene.title} · ${scene.meaning}`);
     });
-    refs["change-scene"].addEventListener("click", () => {
-      homeSceneIndex = (homeSceneIndex + 1 + randomInt(scenes.length - 1)) % scenes.length;
-      applyHomeScene();
+    refs["change-scene"].addEventListener("click", openBackgroundGallery);
+    refs["home-screen"].addEventListener("click", (event) => {
+      if (event.target.closest("button, a, input, textarea, select, label, nav")) return;
+      cycleHomeScene();
+    });
+    refs["close-background-gallery"].addEventListener("click", closeBackgroundGallery);
+    refs["add-background"].addEventListener("click", () => refs["background-file-input"].click());
+    refs["background-file-input"].addEventListener("change", () => {
+      addBackgroundFiles(refs["background-file-input"].files).catch(() => {
+        setBackgroundStatus("添加背景失败，请重试", "error");
+        refs["add-background"].disabled = false;
+        refs["background-file-input"].disabled = false;
+      });
+    });
+    refs["background-gallery-backdrop"].addEventListener("click", (event) => {
+      if (event.target === refs["background-gallery-backdrop"]) closeBackgroundGallery();
     });
     refs["avatar-button"].addEventListener("click", openSettings);
     refs["test-voice"].addEventListener("click", () => {
-      speak(cards[0]?.phrase || "Hello");
+      toggleSpeech(cards[0]?.phrase || "Hello", refs["test-voice"].dataset.speechKey);
     });
 
     document.querySelectorAll("[data-nav]").forEach((button) => {
@@ -2612,25 +4042,23 @@
     refs["quiz-back"].addEventListener("click", leaveSession);
     refs["detail-back"].addEventListener("click", () => {
       if (detailState?.mode === "session") {
-        leaveSession();
+        returnFromSessionDetail();
       } else {
         const target = detailState?.returnScreen || "library-screen";
         if (target === "home-screen") renderHome();
         else renderLibrary();
-        navigate(target, false);
+        navigate(target, false, "back", "slide");
       }
     });
     refs["spelling-close"].addEventListener("click", leaveSession);
     refs["next-from-detail"].addEventListener("click", nextFromDetail);
     refs["detail-favorite"].addEventListener("click", toggleFavorite);
-    refs["detail-previous-step"].addEventListener("click", returnToPreviousLearningStep);
     refs["detail-mastered"].addEventListener("click", () => {
       if (detailState) toggleMasteredForCard(detailState.cardId);
     });
     refs["detail-spell-toggle"].addEventListener("click", () => {
       if (detailState) startDirectSpelling(detailState.cardId);
     });
-    refs["quiz-previous-detail"].addEventListener("click", openPreviousDetail);
     refs["quiz-spell-toggle"].addEventListener("click", () => {
       const cardId = state.active?.currentEvent?.cardId || state.active?.detailCardId;
       if (cardId) startDirectSpelling(cardId);
@@ -2639,7 +4067,6 @@
       const cardId = state.active?.currentEvent?.cardId || state.active?.detailCardId;
       if (cardId) toggleMasteredForCard(cardId);
     });
-    refs["spelling-step-back"].addEventListener("click", returnToPreviousLearningStep);
     refs["quiz-screen"].querySelectorAll("[data-action]").forEach((button) => {
       button.addEventListener("click", () => {
         const active = state.active;
@@ -2672,38 +4099,33 @@
     refs["spelling-hint"].addEventListener("click", () => {
       const currentId = state.active?.spelling?.currentId;
       if (!currentId) return;
-      speak(cardMap.get(currentId).phrase);
+      const speechKey = `spelling:${currentId}`;
+      refs["spelling-hint"].dataset.speechKey = speechKey;
+      toggleSpeech(cardMap.get(currentId).phrase, speechKey);
     });
 
     refs["summary-home"].addEventListener("click", () => {
       renderHome();
       navigate("home-screen", false);
     });
-    refs["summary-step-back"].addEventListener("click", returnToPreviousLearningStep);
     refs["summary-again"].addEventListener("click", () => {
-      if (dueCards().length) startReview();
+      if (reviewCardsForToday().length) startReview();
       else startNewSession("practice", learnedCards().slice(0, 10).map((card) => card.id));
     });
 
     refs["progress-screen"].addEventListener("click", (event) => {
       const tab = event.target.closest("[data-progress-tab]");
       if (!tab) return;
-      refs["progress-screen"].querySelectorAll("[data-progress-tab]").forEach((button) => {
-        button.classList.toggle("active", button === tab);
-      });
-      refs["progress-learning"].classList.toggle("is-hidden", tab.dataset.progressTab !== "learning");
-      refs["progress-preferences"].classList.toggle("is-hidden", tab.dataset.progressTab !== "preferences");
+      switchProgressTab(tab.dataset.progressTab);
     });
     refs["progress-settings"].addEventListener("click", openSettings);
     refs["change-plan"].addEventListener("click", () => openLibrary("current", false));
     refs["plan-adjust"].addEventListener("click", () => {
-      refs["progress-learning"].classList.add("is-hidden");
-      refs["progress-preferences"].classList.remove("is-hidden");
-      refs["progress-screen"].querySelectorAll("[data-progress-tab]").forEach((button) => {
-        button.classList.toggle("active", button.dataset.progressTab === "preferences");
-      });
-      refs["pref-daily-new"].focus();
-      refs["pref-daily-new"].select();
+      switchProgressTab("preferences");
+      setTimeout(() => {
+        refs["pref-daily-new"].focus();
+        refs["pref-daily-new"].select();
+      }, 300);
     });
     refs["share-progress"].addEventListener("click", () => showToast(`已学习 ${learnedCards().length} 条短语`));
     refs["pref-autospeak"].addEventListener("change", () => {
@@ -2715,6 +4137,15 @@
       saveState();
     });
     refs["pref-daily-new"].addEventListener("change", () => applyDailyNewCount(refs["pref-daily-new"].value));
+    refs["review-intensity"].addEventListener("click", (event) => {
+      const button = event.target.closest("[data-review-intensity]");
+      if (!button) return;
+      state.settings.reviewIntensity = button.dataset.reviewIntensity;
+      saveState();
+      renderProgress();
+      renderHome();
+      showToast(`复习强度已设为${{ low: "低", medium: "中", high: "高" }[button.dataset.reviewIntensity]}`);
+    });
 
     refs["audio-play"].addEventListener("click", toggleAudio);
     refs["audio-prev"].addEventListener("click", () => {
@@ -2735,7 +4166,14 @@
     refs["example-sentence"].addEventListener("click", () => {
       if (!exampleState) return;
       const example = getCardExamples(exampleState.card)[exampleState.index];
-      if (example) speak(example.sentence);
+      if (example) toggleSpeech(example.sentence, refs["example-sentence"].dataset.speechKey);
+    });
+    refs["example-sentence"].addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      if (!exampleState) return;
+      const example = getCardExamples(exampleState.card)[exampleState.index];
+      if (example) toggleSpeech(example.sentence, refs["example-sentence"].dataset.speechKey);
     });
     refs["example-backdrop"].addEventListener("click", (event) => {
       if (event.target === refs["example-backdrop"]) closeExample();
@@ -2747,11 +4185,14 @@
     refs["example-context"].addEventListener("click", () => {
       showToast(exampleState?.index === 0 ? "例句来自你的英语笔记" : "补充例句用于扩展语境");
     });
+    bindHorizontalSwipe(document.querySelector(".example-art"), (direction) => {
+      shiftExample(direction);
+    });
     bindHorizontalSwipe(document.querySelector(".example-main"), (direction) => {
       shiftExample(direction);
     });
-    bindHorizontalSwipe(refs["example-definition"], () => {
-      showToast("当前短语只有 1 个释义");
+    bindHorizontalSwipe(refs["example-definition"], (direction) => {
+      shiftExampleDefinition(direction);
     });
     refs["example-definition"].addEventListener("click", (event) => {
       if (!event.target.closest("[data-show-definition]")) renderExampleDefinition(true);
@@ -2776,7 +4217,7 @@
       clearTimeout(translationDebounceTimer);
       if (!refs["add-phrase-sentence"].value.trim()) {
         if (!translationManuallyEdited) refs["add-phrase-translation"].value = "";
-        setTranslationStatus("保存时会自动生成 3 条生动例句，并逐句翻译。");
+        setTranslationStatus("保存时会自动生成至少 3 条生动例句，并逐句翻译。");
         return;
       }
       if (translationManuallyEdited && refs["add-phrase-translation"].value.trim()) {
@@ -2794,6 +4235,23 @@
     refs["auto-translate-example"].addEventListener("click", () => {
       autoTranslateCurrentExample(true);
     });
+    refs["add-mode-single"].addEventListener("click", () => {
+      if (!addPhraseSubmitting) setAddMode("single");
+    });
+    refs["add-mode-batch"].addEventListener("click", () => {
+      if (!addPhraseSubmitting) setAddMode("batch");
+    });
+    refs["batch-phrase-input"].addEventListener("input", updateBatchPreview);
+    refs["batch-phrase-form"].addEventListener("submit", (event) => {
+      event.preventDefault();
+      addBatchPhrases().catch(() => {
+        refs["batch-phrase-error"].textContent = "批量保存失败，请重试。";
+        refs["batch-phrase-error"].classList.remove("is-hidden");
+        addPhraseSubmitting = false;
+        refs["batch-phrase-submit"].disabled = false;
+        refs["batch-phrase-submit"].textContent = "批量保存";
+      });
+    });
     refs["add-phrase-form"].addEventListener("submit", (event) => {
       event.preventDefault();
       addCustomPhrase().catch(() => {
@@ -2806,6 +4264,7 @@
     });
     refs["close-add-phrase"].addEventListener("click", closeAddPhrase);
     refs["cancel-add-phrase"].addEventListener("click", closeAddPhrase);
+    refs["cancel-batch-phrase"].addEventListener("click", closeAddPhrase);
     refs["add-phrase-backdrop"].addEventListener("click", (event) => {
       if (event.target === refs["add-phrase-backdrop"]) closeAddPhrase();
     });
@@ -2816,12 +4275,40 @@
         closeSettings();
         closeExample();
         closeEarlyLearnPrompt();
+        closeBackgroundGallery();
       }
     });
   }
 
   function closeExample() {
-    refs["example-backdrop"].classList.add("is-hidden");
+    const wasVisible = !refs["example-backdrop"].classList.contains("is-hidden");
+    exampleMotionToken += 1;
+    exampleMotionLocked = false;
+    if (activeSpeechKey?.startsWith("example-modal:")) stopSpeaking();
+    document.querySelector(".example-sheet")?.getAnimations?.().forEach((animation) => animation.cancel());
+    document.querySelector(".example-copy")?.classList.remove(
+      "example-copy-enter-next",
+      "example-copy-enter-prev"
+    );
+    document.querySelector(".example-sheet")?.classList.remove(
+      "example-page-out-next",
+      "example-page-out-prev",
+      "example-page-in-next",
+      "example-page-in-prev"
+    );
+    const backdrop = refs["example-backdrop"];
+    if (wasVisible) {
+      backdrop.classList.remove("is-opening");
+      backdrop.classList.remove("is-closing");
+      void backdrop.offsetWidth;
+      backdrop.classList.add("is-closing");
+      setTimeout(() => {
+        backdrop.classList.add("is-hidden");
+        backdrop.classList.remove("is-closing");
+      }, 230);
+    } else {
+      backdrop.classList.add("is-hidden");
+    }
     exampleState = null;
   }
 
@@ -2829,6 +4316,7 @@
     if (!element) return;
     let startX = 0;
     let startY = 0;
+    let lastWheelAt = 0;
     element.addEventListener("touchstart", (event) => {
       const touch = event.changedTouches[0];
       startX = touch.clientX;
@@ -2840,6 +4328,14 @@
       const dy = touch.clientY - startY;
       if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.3) onSwipe(dx < 0 ? 1 : -1);
     }, { passive: true });
+    element.addEventListener("wheel", (event) => {
+      if (Math.abs(event.deltaX) < 12 || Math.abs(event.deltaX) < Math.abs(event.deltaY) * 1.15) return;
+      event.preventDefault();
+      const now = Date.now();
+      if (now - lastWheelAt < 500) return;
+      lastWheelAt = now;
+      onSwipe(event.deltaX > 0 ? 1 : -1);
+    }, { passive: false });
   }
 
   function startSpellingOnly(ids, type, returnScreenOverride) {
@@ -2872,7 +4368,8 @@
         completedRoundIds: []
       },
       startedAt: Date.now(),
-      returnScreen: returnScreenOverride || visibleScreen()
+      returnScreen: returnScreenOverride || visibleScreen(),
+      returnPath: navigationStack.slice()
     };
     saveState();
     startSpellingRound();
@@ -2888,12 +4385,22 @@
       saveState();
     }
     cacheRefs();
+    try {
+      await loadCustomBackgrounds();
+    } catch (_) {}
+    preloadSceneImages();
     ensureDaily();
     bindEvents();
     renderHome();
-    renderContent();
-    renderProgress();
     navigate("home-screen", false);
+    const startupIdle = window.requestIdleCallback
+      ? window.requestIdleCallback.bind(window)
+      : (callback) => setTimeout(callback, 700);
+    startupIdle(() => {
+      renderContent();
+      renderProgress();
+      preloadSceneImages(homeSceneIndex + 1);
+    }, { timeout: 1800 });
     if (restoredFromBackup) showToast("已从本地自动备份恢复学习进度");
     const params = new URLSearchParams(location.search);
     const route = params.get("screen");

@@ -15,6 +15,7 @@
   <title>狂背单词</title>
 </head>
 <body>
+  <div class="app-backdrop" id="app-backdrop" aria-hidden="true"></div>
   <main class="app-shell">
     <section class="screen home-screen" id="home-screen">
       <div class="home-wallpaper" id="home-wallpaper" aria-hidden="true"></div>
@@ -26,10 +27,11 @@
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
             </svg>
           </button>
-          <button class="glass-icon-button" id="change-scene" type="button" aria-label="换一张风景">
+          <button class="glass-icon-button" id="change-scene" type="button" aria-label="查看已有背景">
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 7v5h-5M4 17v-5h5"/>
-              <path d="M6.1 8.5A7 7 0 0 1 19 9M17.9 15.5A7 7 0 0 1 5 15"/>
+              <rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/>
+              <path d="m5.5 16 3.5-3.5 2.5 2 3-3 4 4"/>
+              <circle cx="8" cy="9" r="1"/>
             </svg>
           </button>
         </header>
@@ -63,7 +65,7 @@
             <span>我的内容</span>
           </button>
           <button type="button" data-nav="progress">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4M4 20h16"/><path d="m7 16 3.5-4.5 3 2L19 7"/></svg>
             <span>学习进度</span>
           </button>
         </nav>
@@ -73,7 +75,7 @@
     <section class="screen panel-screen is-hidden" id="content-screen">
       <header class="page-header">
         <button class="round-icon-button" type="button" data-back="previous" aria-label="返回上一页">
-          <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
         </button>
         <h1>我的内容</h1>
         <button class="round-icon-button" type="button" id="content-help" aria-label="学习提示">
@@ -148,6 +150,7 @@
         <input id="library-search" type="search" placeholder="搜索短语或释义" autocomplete="off">
       </div>
       <div class="filter-tabs" id="library-filters">
+        <span class="filter-tab-indicator" id="filter-tab-indicator" aria-hidden="true"></span>
         <button type="button" data-filter="all" class="active">全部</button>
         <button type="button" data-filter="new">未学习</button>
         <button type="button" data-filter="reviewing">复习中</button>
@@ -172,9 +175,10 @@
     <section class="screen panel-screen is-hidden" id="progress-screen">
       <header class="page-header progress-header">
         <button class="round-icon-button" type="button" data-back="previous" aria-label="返回上一页">
-          <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+          <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
         </button>
-        <div class="segmented">
+        <div class="segmented" id="progress-tabs">
+          <span class="segmented-indicator" aria-hidden="true"></span>
           <button type="button" class="active" data-progress-tab="learning">我的学习</button>
           <button type="button" data-progress-tab="preferences">学习偏好</button>
         </div>
@@ -186,7 +190,9 @@
         </button>
       </header>
 
-      <div id="progress-learning">
+      <div class="progress-tab-stage" id="progress-tab-stage">
+      <div class="progress-tab-track" id="progress-tab-track">
+      <div id="progress-learning" class="progress-tab-panel">
         <div class="section-heading"><h2>计划</h2><button class="pill-button" type="button" id="change-plan">查看词库</button></div>
         <section class="plan-card">
           <div class="plan-book">
@@ -227,13 +233,23 @@
         </section>
       </div>
 
-      <div id="progress-preferences" class="is-hidden">
+      <div id="progress-preferences" class="progress-tab-panel">
         <section class="preference-card">
           <h2>学习偏好</h2>
           <label><span><strong>自动朗读</strong><small>显示详情页时朗读英文</small></span><input type="checkbox" id="pref-autospeak"></label>
           <label><span><strong>拼写忽略大小写</strong><small>推荐保持开启</small></span><input type="checkbox" id="pref-ignorecase" checked></label>
           <label class="daily-new-setting"><span><strong>每日新短语</strong><small>可设置 1–50 条，从下一批学习开始生效</small></span><input type="number" id="pref-daily-new" min="1" max="50" step="1" inputmode="numeric" value="5"></label>
+          <div class="review-intensity-setting">
+            <span><strong>复习强度</strong><small>每天最多推送：低 8 条、中 20 条、高 40 条</small></span>
+            <div class="intensity-options" id="review-intensity">
+              <button type="button" data-review-intensity="low">低</button>
+              <button type="button" class="active" data-review-intensity="medium">中</button>
+              <button type="button" data-review-intensity="high">高</button>
+            </div>
+          </div>
         </section>
+      </div>
+      </div>
       </div>
     </section>
 
@@ -244,7 +260,6 @@
         </button>
         <span class="session-count" id="quiz-count">0/5</span>
         <div class="session-tools">
-          <button type="button" id="quiz-previous-detail" aria-label="返回上一个短语详情">↶</button>
           <button type="button" id="quiz-favorite" aria-label="收藏" data-action="favorite">☆</button>
           <button type="button" id="quiz-spell-toggle" aria-label="拼写模式">abc</button>
           <button type="button" id="quiz-mastered" aria-label="标熟">熟</button>
@@ -260,7 +275,6 @@
         </button>
         <span class="session-count" id="detail-count">0/5</span>
         <div class="session-tools">
-          <button type="button" id="detail-previous-step" aria-label="返回上一步">↶</button>
           <button type="button" id="detail-favorite" aria-label="收藏">☆</button>
           <button type="button" id="detail-spell-toggle" aria-label="拼写练习">abc</button>
           <button type="button" id="detail-mastered" aria-label="标熟">熟</button>
@@ -274,7 +288,6 @@
 
     <section class="screen spelling-screen is-hidden" id="spelling-screen">
       <header class="spelling-header">
-        <button class="plain-icon-button light" type="button" id="spelling-step-back" aria-label="返回上一步">↶</button>
         <span id="spelling-progress">1/5</span>
         <div class="spelling-dots" id="spelling-dots"></div>
         <button class="plain-icon-button light" type="button" id="spelling-close" aria-label="退出">×</button>
@@ -305,7 +318,6 @@
     </section>
 
     <section class="screen summary-screen is-hidden" id="summary-screen">
-      <button class="plain-icon-button light summary-step-back" type="button" id="summary-step-back" aria-label="返回上一步">↶</button>
       <div class="summary-mark">
         <svg viewBox="0 0 80 80"><path d="m19 42 14 14 29-34"/></svg>
       </div>
@@ -357,12 +369,14 @@
 
   <div class="example-backdrop is-hidden" id="example-backdrop">
     <article class="example-sheet">
-      <header><div><h2 id="example-source">我的例句</h2><button type="button" id="example-context">◉ 点击标题查看语境</button></div><button type="button" id="example-close">☰</button></header>
+      <header><div><h2 id="example-source">我的例句</h2><button type="button" id="example-context">◉ 点击标题查看语境</button></div><button type="button" id="example-close" aria-label="关闭例句详情">×</button></header>
       <div class="example-art" id="example-art"></div>
       <div class="example-main">
-        <p class="example-sentence" id="example-sentence"></p>
-        <p class="example-translation" id="example-translation"></p>
-        <div class="example-dots" id="example-dots"><span class="active"></span><span></span><span></span><span></span></div>
+        <div class="example-copy" id="example-copy">
+          <p class="example-sentence" id="example-sentence"></p>
+          <p class="example-translation" id="example-translation"></p>
+          <div class="example-dots" id="example-dots"><span class="active"></span><span></span><span></span><span></span></div>
+        </div>
       </div>
       <div class="example-definition" id="example-definition"></div>
       <footer><span id="example-index">1/1</span><div><button type="button" id="example-next">下一词</button><button type="button" id="example-collapse">收起卡片</button></div></footer>
@@ -375,6 +389,10 @@
         <div><p class="eyebrow">PERSONAL PHRASE</p><h2 id="add-phrase-title">添加短语</h2></div>
         <button class="round-icon-button" type="button" id="close-add-phrase" aria-label="关闭">×</button>
       </header>
+      <div class="add-mode-switch" role="tablist" aria-label="添加方式">
+        <button class="active" type="button" id="add-mode-single" data-add-mode="single">单条添加</button>
+        <button type="button" id="add-mode-batch" data-add-mode="batch">批量添加</button>
+      </div>
       <form id="add-phrase-form">
         <label class="form-field">
           <span>英文短语 <b>*</b></span>
@@ -386,7 +404,7 @@
         </label>
         <label class="form-field">
           <span>首条例句（可选）</span>
-          <textarea id="add-phrase-sentence" rows="3" placeholder="填写后会保留为首条例句；保存时自动补足到 3 条"></textarea>
+          <textarea id="add-phrase-sentence" rows="3" placeholder="填写后会保留为首条例句；保存时自动补足到至少 3 条"></textarea>
         </label>
         <div class="form-field">
           <div class="form-field-heading">
@@ -394,13 +412,26 @@
             <button type="button" id="auto-translate-example">自动翻译</button>
           </div>
           <textarea id="add-phrase-translation" rows="2" placeholder="不填会自动翻译；其余例句会逐句生成翻译"></textarea>
-          <p class="form-field-note" id="translation-status" aria-live="polite">保存时会自动生成 3 条生动例句，并逐句翻译。</p>
+          <p class="form-field-note" id="translation-status" aria-live="polite">保存时会自动生成至少 3 条生动例句，并逐句翻译。</p>
         </div>
-        <p class="form-hint">例句生成与翻译需要联网；学习数据只保存在当前设备。</p>
+        <p class="form-hint">多释义短语会自动增加例句数量，尽量覆盖每个释义。</p>
         <p class="form-error is-hidden" id="add-phrase-error"></p>
         <div class="form-actions">
           <button class="secondary-button" type="button" id="cancel-add-phrase">取消</button>
           <button class="primary-button" type="submit" id="add-phrase-submit">保存到词库</button>
+        </div>
+      </form>
+      <form class="is-hidden" id="batch-phrase-form">
+        <label class="form-field">
+          <span>批量内容</span>
+          <textarea id="batch-phrase-input" rows="10" placeholder="每行一条，例如：&#10;take a closer look | 仔细观察&#10;on the whole | 总的来说&#10;也可以粘贴 Excel 的“短语、释义”两列"></textarea>
+        </label>
+        <p class="form-hint">支持制表符、竖线或逗号分隔。每条短语会自动生成至少 3 条例句与逐句翻译，已有短语会自动跳过。</p>
+        <p class="form-field-note" id="batch-phrase-status" aria-live="polite"></p>
+        <p class="form-error is-hidden" id="batch-phrase-error"></p>
+        <div class="form-actions">
+          <button class="secondary-button" type="button" id="cancel-batch-phrase">取消</button>
+          <button class="primary-button" type="submit" id="batch-phrase-submit">批量保存</button>
         </div>
       </form>
     </section>
@@ -424,7 +455,7 @@
       <div class="settings-block">
         <h3>语音播放</h3>
         <p>如果浏览器提示拦截语音，请允许本站播放声音，然后点击测试。英语发音还需要系统安装英语语音包。</p>
-        <button class="secondary-button" type="button" id="test-voice">测试发音</button>
+        <button class="secondary-button" type="button" id="test-voice" data-speech-key="settings-test" aria-label="测试发音">测试发音</button>
       </div>
       <div class="settings-block">
         <h3>添加到手机桌面</h3>
@@ -436,6 +467,22 @@
         <p>清除全部学习阶段、拼写与复习记录。</p>
         <button class="danger-button" type="button" id="reset-progress">清除全部数据</button>
       </div>
+    </section>
+  </div>
+
+  <div class="modal-backdrop is-hidden" id="background-gallery-backdrop">
+    <section class="settings-sheet background-gallery-sheet" role="dialog" aria-modal="true" aria-labelledby="background-gallery-title">
+      <header>
+        <div><p class="eyebrow">SCENES</p><h2 id="background-gallery-title">选择首页背景</h2></div>
+        <button class="round-icon-button" type="button" id="close-background-gallery" aria-label="关闭">×</button>
+      </header>
+      <div class="background-gallery-toolbar">
+        <button class="background-add-button" type="button" id="add-background">＋ 添加背景</button>
+        <span id="background-gallery-count">内置 22 · 自定义 0</span>
+        <input class="is-hidden" id="background-file-input" type="file" accept="image/*" multiple>
+      </div>
+      <div class="background-gallery-grid" id="background-gallery-grid"></div>
+      <p class="background-gallery-status" id="background-gallery-status">支持 JPG、PNG、WebP 等图片，单张不超过 12 MB。</p>
     </section>
   </div>
 
