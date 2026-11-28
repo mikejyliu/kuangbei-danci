@@ -353,8 +353,9 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 .home-entry {
   position: relative;
   display: grid;
-  min-height: 94px;
-  align-content: start;
+  min-height: 0;
+  aspect-ratio: 2.05 / 1;
+  align-content: space-between;
   gap: 5px;
   padding: 14px;
   overflow: hidden;
@@ -3090,7 +3091,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 @media (max-width: 420px) {
   .home-content { padding-right: 14px; padding-left: 14px; }
   .featured-word span { font-size: clamp(2.15rem, 11.2vw, 3.5rem); }
-  .home-entry { min-height: 84px; padding: 12px; }
+  .home-entry { min-height: 0; padding: 12px; }
   .home-entry strong { font-size: 1.35rem; }
   .panel-screen { padding-right: 14px; padding-left: 14px; }
   .feature-strip { gap: 8px; }
