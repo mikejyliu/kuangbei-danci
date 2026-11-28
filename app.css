@@ -2581,9 +2581,9 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 
 .example-definition {
   flex-shrink: 0;
-  min-height: 205px;
-  margin: 10px 20px;
-  padding: 21px 16px;
+  min-height: 112px;
+  margin: 6px 20px;
+  padding: 14px 16px;
   border-radius: 13px;
   background: rgba(68,83,104,.35);
   color: #f1f2f1;
@@ -2612,7 +2612,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 
 .definition-reveal {
   display: grid;
-  min-height: 126px;
+  min-height: 76px;
   width: 100%;
   place-items: center;
   border: 1px dashed #65717d;
@@ -2625,34 +2625,32 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 .example-sheet > footer {
   position: relative;
   z-index: 3;
-  display: flex;
+  display: block;
   flex-shrink: 0;
-  align-items: center;
-  flex-direction: column;
-  gap: 10px;
-  padding: 18px 34px 24px;
+  padding: 8px 32px 18px;
 }
 
 .example-sheet footer > span {
-  order: 2;
-  align-self: flex-end;
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
   color: #9ba5ae;
-  font-size: .8rem;
+  font-size: .64rem;
 }
 
 .example-sheet footer div {
   display: grid;
   width: 100%;
   grid-template-columns: 1fr 1fr;
-  gap: 42px;
+  gap: 22px;
 }
 
 .example-sheet footer button {
-  min-height: 52px;
+  min-height: 36px;
   border: 0;
   background: transparent;
   color: #eef0ef;
-  font-size: 1rem;
+  font-size: .92rem;
   font-weight: 650;
 }
 
@@ -2660,7 +2658,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   display: block;
   width: 26px;
   height: 3px;
-  margin: 7px auto 0;
+  margin: 3px auto 0;
   border-radius: 999px;
   background: #42b58a;
   content: "";
@@ -3058,6 +3056,32 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   transform: translate(-50%, 0);
 }
 
+#content-screen,
+#library-screen,
+#progress-screen {
+  --muted: rgba(255,255,255,.72);
+  --muted-2: rgba(255,255,255,.62);
+}
+
+#content-screen .feature-actions button small,
+#content-screen .menu-row small,
+#library-screen .phrase-row span,
+#library-screen .filter-tabs button:not(.active),
+#progress-screen .plan-title-row span,
+#progress-screen .plan-progress-copy,
+#progress-screen .stats-grid small,
+#progress-screen .stats-grid em,
+#progress-screen .calendar-day,
+#progress-screen .calendar-heading span,
+#progress-screen .history-row small,
+#progress-screen .history-heading span,
+#progress-screen .history-heading b,
+#progress-screen .preference-card label small,
+#progress-screen .review-intensity-setting small {
+  color: rgba(255,255,255,.7);
+  font-weight: 500;
+}
+
 @media (max-width: 420px) {
   .home-content { padding-right: 14px; padding-left: 14px; }
   .featured-word span { font-size: clamp(2.15rem, 11.2vw, 3.5rem); }
@@ -3076,7 +3100,15 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   .quiz-word { margin-top: 34px; }
   .meaning-option { min-height: 76px; padding: 12px 15px; }
   .known-actions { gap: 40px; padding-right: 24px; padding-left: 24px; }
-  .example-art { min-height: 230px; }
+  .example-art { min-height: 190px; }
+  .example-main { min-height: 140px; }
+  .example-copy { padding: 18px 16px 4px; }
+  .example-definition {
+    min-height: 88px;
+    margin: 8px 16px;
+    padding: 12px 14px;
+  }
+  .example-sheet > footer { padding: 6px 24px 16px; }
 }
 
 @media (min-width: 760px) {
