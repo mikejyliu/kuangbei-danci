@@ -1124,6 +1124,11 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   color: var(--ink);
 }
 
+.search-bar input::placeholder {
+  color: rgba(255,255,255,.64);
+  opacity: 1;
+}
+
 .filter-tabs {
   position: relative;
   display: flex;
@@ -1213,7 +1218,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 }
 
 .phrase-list {
-  padding-bottom: 112px;
+  padding-bottom: 88px;
 }
 
 .phrase-row {
@@ -1274,9 +1279,9 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   z-index: 20;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  padding: 10px 8px;
+  padding: 6px 6px;
   border: 1px solid rgba(255,255,255,.09);
-  border-radius: 22px;
+  border-radius: 18px;
   background: rgba(20,31,43,.92);
   box-shadow: 0 12px 34px rgba(0,0,0,.3);
   backdrop-filter: blur(18px);
@@ -1285,19 +1290,19 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
 .library-toolbar button {
   display: grid;
   min-width: 0;
-  min-height: 52px;
-  gap: 7px;
+  min-height: 42px;
+  gap: 3px;
   place-items: center;
   padding: 4px 2px;
   border: 0;
   background: transparent;
   color: #d2a657;
-  font-size: .6rem;
+  font-size: .56rem;
   line-height: 1.2;
   white-space: nowrap;
 }
 
-.library-toolbar button span { font-size: 1.15rem; font-weight: 700; line-height: 1; }
+.library-toolbar button span { font-size: 1.05rem; font-weight: 700; line-height: 1; }
 
 .session-screen,
 .detail-screen,
