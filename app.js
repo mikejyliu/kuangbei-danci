@@ -16,6 +16,7 @@
   const BACKGROUND_STORE_NAME = "backgrounds";
   const HOME_SCENE_KEY = "phrase-context-home-scene-v1";
   const DAY_MS = 24 * 60 * 60 * 1000;
+  const STUDY_DAY_START_HOUR = 4;
   const DEFAULT_DAILY_NEW = 5;
   const GAP_MIN = 3;
   const GAP_MAX = 5;
@@ -322,7 +323,7 @@
 
   function newDaily() {
     return {
-      date: todayKey(),
+      date: studyDayKey(),
       newIds: [],
       completedIds: [],
       reviewCompletedIds: [],
@@ -350,11 +351,12 @@
             seen: Number(record.seen) || 0,
             wrong: Math.max(0, Number(record.seen) - Number(record.correct) || 0),
             lastSeen: Number(record.lastSeen) || 0,
-            learnedDate: Number(record.level) > 0 ? todayKey() : null,
+            learnedDate: Number(record.level) > 0 ? studyDayKey() : null,
             favorite: false,
             mastered: false,
             ease: 2.5,
             intervalDays: 0,
+            smIntervalDays: 0,
             repetitions: safeInt(record.level),
             lastReviewedAt: Number(record.lastSeen) || 0,
             retention: 1,
@@ -414,6 +416,7 @@
         mastered: Boolean(item.mastered),
         ease: clamp(Number(item.ease), 1.3, 4, 2.5),
         intervalDays: Math.max(0, Number(item.intervalDays) || 0),
+        smIntervalDays: Math.max(0, Number(item.smIntervalDays ?? item.intervalDays) || 0),
         repetitions: safeInt(item.repetitions ?? item.level, 0, 999),
         lastReviewedAt: safeInt(item.lastReviewedAt ?? item.lastSeen),
         retention: clamp(Number(item.retention), 0, 1, 1),
@@ -422,7 +425,7 @@
     });
     const daily = value.daily && typeof value.daily === "object" ? value.daily : {};
     base.daily = {
-      date: typeof daily.date === "string" ? daily.date : todayKey(),
+      date: typeof daily.date === "string" ? daily.date : studyDayKey(),
       newIds: Array.isArray(daily.newIds)
         ? daily.newIds.filter((id) => cardMap.has(id) && !base.cards[id]?.mastered)
         : [],
@@ -735,6 +738,28 @@
     ].join("-");
   }
 
+  function studyDayStart(date = new Date()) {
+    const d = new Date(date);
+    if (d.getHours() < STUDY_DAY_START_HOUR) d.setDate(d.getDate() - 1);
+    d.setHours(STUDY_DAY_START_HOUR, 0, 0, 0);
+    return d;
+  }
+
+  function studyDayKey(date = new Date()) {
+    return todayKey(studyDayStart(date));
+  }
+
+  function studyDayBoundary(offsetDays = 0, date = new Date()) {
+    const d = studyDayStart(date);
+    d.setDate(d.getDate() + offsetDays);
+    return d.getTime();
+  }
+
+  function studyDueTimestamp(intervalDays, date = new Date()) {
+    const interval = Math.max(1, Math.ceil(Number(intervalDays) || 1));
+    return studyDayBoundary(interval, date);
+  }
+
   function previousDateKey(date) {
     const d = new Date(date);
     d.setDate(d.getDate() - 1);
@@ -767,6 +792,7 @@
         mastered: false,
         ease: 2.5,
         intervalDays: 0,
+        smIntervalDays: 0,
         repetitions: 0,
         lastReviewedAt: 0,
         retention: 1,
@@ -791,12 +817,7 @@
   }
 
   function tomorrowReviewCount() {
-    const now = new Date();
-    const tomorrowEnd = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + 2
-    ).getTime();
+    const tomorrowEnd = studyDayBoundary(2);
     return learnedCards().filter((card) => {
       const record = cardRecord(card.id);
       return !record.mastered && record.due < tomorrowEnd;
@@ -842,7 +863,7 @@
   }
 
   function ensureDaily() {
-    const today = todayKey();
+    const today = studyDayKey();
     state.daily.newIds = state.daily.newIds.filter(
       (id) => cardMap.has(id) && !cardRecord(id).mastered
     );
@@ -957,10 +978,31 @@
     });
     activeScreenId = id;
     pendingScreenId = null;
+    syncBackButtonDirection(id);
     window.scrollTo({ top: 0, behavior: "auto" });
     if (id === "library-screen") {
       requestAnimationFrame(() => syncLibraryFilterIndicator(false));
     }
+  }
+
+  function syncBackButtonDirection(screen = activeScreenId) {
+    const buttonIds = {
+      "content-screen": "content-back",
+      "library-screen": "library-back",
+      "progress-screen": "progress-back",
+      "subpage-screen": "subpage-back",
+      "audio-screen": "audio-back"
+    };
+    const button = refs[buttonIds[screen]];
+    if (!button) return;
+    const currentIndex = navigationStack.lastIndexOf(screen);
+    const parent = currentIndex > 0 ? navigationStack[currentIndex - 1] : "home-screen";
+    const path = button.querySelector("path");
+    if (!path) return;
+    path.setAttribute(
+      "d",
+      parent === "home-screen" ? "m5 9 7 7 7-7" : "m15 5-7 7 7 7"
+    );
   }
 
   function visibleScreen() {
@@ -2173,7 +2215,7 @@
       : shuffle(ids);
     const active = {
       sessionKey: `session-${Date.now()}-${randomInt(100000)}`,
-      date: todayKey(),
+      date: studyDayKey(),
       type,
       totalCards: ids.slice(),
       events: orderedIds.map((cardId) => ({ cardId, stage: 1 })),
@@ -3234,13 +3276,14 @@
           0.25,
           reviewDelayDays(1, record.wrong, mistakes)
         );
-        record.learnedDate = todayKey();
+        record.learnedDate = studyDayKey();
         record.level = Math.max(1, record.level);
         record.repetitions = 0;
         record.intervalDays = initialInterval;
+        record.smIntervalDays = 1;
         record.lastReviewedAt = now;
         record.retention = 1;
-        record.due = now + initialInterval * DAY_MS;
+        record.due = studyDueTimestamp(initialInterval, new Date(now));
         record.lastSeen = now;
         if (!state.daily.completedIds.includes(id)) state.daily.completedIds.push(id);
       });
@@ -3273,6 +3316,10 @@
     const grade = clamp(Math.round(Number(quality)), 0, 5, 3);
     const oldEase = clamp(Number(record.ease), 1.3, 4, 2.5);
     const previousInterval = Math.max(1, Number(record.intervalDays) || 1);
+    const oldSmInterval = Math.max(
+      1,
+      Number(record.smIntervalDays) || previousInterval
+    );
     const lastReviewedAt = Number(record.lastReviewedAt)
       || Number(record.lastSeen)
       || reviewedAt;
@@ -3288,14 +3335,16 @@
     if (grade < 3) {
       record.repetitions = 0;
       record.intervalDays = 1;
+      record.smIntervalDays = 1;
       record.level = Math.max(0, (record.level || 0) - 1);
     } else {
       record.repetitions = Math.max(0, Number(record.repetitions) || 0) + 1;
       let baseInterval = 1;
       if (record.repetitions === 2) baseInterval = 6;
       else if (record.repetitions > 2) {
-        baseInterval = Math.max(1, (record.intervalDays || 1) * record.ease);
+        baseInterval = Math.max(1, oldSmInterval * record.ease);
       }
+      record.smIntervalDays = baseInterval;
       const retentionFactor = clamp(
         retention / EBBINGHAUS_TARGET_RETENTION,
         0.7,
@@ -3307,7 +3356,7 @@
     }
     record.lastQuality = grade;
     record.lastReviewedAt = reviewedAt;
-    record.due = reviewedAt + Math.max(1, record.intervalDays) * DAY_MS;
+    record.due = studyDueTimestamp(record.intervalDays, new Date(reviewedAt));
     record.lastSeen = reviewedAt;
   }
 
@@ -4357,7 +4406,7 @@
     }
     state.active = {
       sessionKey: `session-${Date.now()}-${randomInt(100000)}`,
-      date: todayKey(),
+      date: studyDayKey(),
       type,
       totalCards: ids.slice(),
       events: [],
