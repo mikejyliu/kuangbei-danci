@@ -1428,6 +1428,13 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   padding: 8px 20px 18px;
 }
 
+.review-recall-actions-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 52px;
+  padding-right: 54px;
+  padding-left: 54px;
+}
+
 .review-recall-actions button {
   display: grid;
   gap: 6px;
@@ -1504,7 +1511,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 16px 28px;
-  margin: 56px 0 0;
+  margin: clamp(76px, 16vh, 150px) 0 0;
   color: #f2f3f2;
   font-size: clamp(1.65rem, 7.2vw, 2.8rem);
   font-weight: 520;

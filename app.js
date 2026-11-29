@@ -444,10 +444,12 @@
         reviewSpellingIds: Array.isArray(value.active.reviewSpellingIds)
           ? value.active.reviewSpellingIds.filter((id) => cardMap.has(id))
           : (Array.isArray(value.active.completedStageIds)
-            ? value.active.completedStageIds.filter(
-              (id) => cardMap.has(id) && value.active.reviewOrigins?.[id] !== "known"
-            )
-            : [])
+            ? value.active.completedStageIds.filter((id) => cardMap.has(id))
+            : []),
+        reviewStage1Attempts: value.active.reviewStage1Attempts
+          && typeof value.active.reviewStage1Attempts === "object"
+          ? value.active.reviewStage1Attempts
+          : {}
       };
     }
     if (value.suspendedActive && typeof value.suspendedActive === "object") {
@@ -462,10 +464,12 @@
         reviewSpellingIds: Array.isArray(value.suspendedActive.reviewSpellingIds)
           ? value.suspendedActive.reviewSpellingIds.filter((id) => cardMap.has(id))
           : (Array.isArray(value.suspendedActive.completedStageIds)
-            ? value.suspendedActive.completedStageIds.filter(
-              (id) => cardMap.has(id) && value.suspendedActive.reviewOrigins?.[id] !== "known"
-            )
-            : [])
+            ? value.suspendedActive.completedStageIds.filter((id) => cardMap.has(id))
+            : []),
+        reviewStage1Attempts: value.suspendedActive.reviewStage1Attempts
+          && typeof value.suspendedActive.reviewStage1Attempts === "object"
+          ? value.suspendedActive.reviewStage1Attempts
+          : {}
       };
     }
     if (value.directSpellingReturn && typeof value.directSpellingReturn === "object") {
@@ -901,7 +905,7 @@
       ? Math.round((active.correctAttempts / active.attempts) * 100)
       : 0;
     const totalCards = Array.isArray(active.totalCards) ? active.totalCards.length : 0;
-    const stageTarget = Math.max(1, totalCards * (active.type === "review" ? 4 : 3));
+    const stageTarget = Math.max(1, totalCards * (active.type === "review" ? 3 : 3));
     const attemptProgress = Math.min(1, (active.attempts || 0) / stageTarget);
     const cardProgress = Math.min(1, (active.completedStageIds?.length || 0) / Math.max(1, totalCards));
     const entry = {
@@ -2184,6 +2188,7 @@
       reviewResults: {},
       reviewOrigins: {},
       reviewSpellingIds: [],
+      reviewStage1Attempts: {},
       pendingOutcome: null,
       phase: "quiz",
       detailCardId: null,
@@ -2330,8 +2335,7 @@
     if (active.type === "review") {
       if (event.stage === 1) renderReviewRecall(card);
       if (event.stage === 2) renderReviewMeaning(card);
-      if (event.stage === 3) renderReviewEnglish(card);
-      if (event.stage === 4) renderReviewChinese(card);
+      if (event.stage === 3) renderReviewChinese(card);
       return;
     }
     if (active.pendingOutcome) {
@@ -2346,14 +2350,13 @@
   function renderReviewRecall(card) {
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage review-recall-stage">
-        <p class="review-stage-label">第 1 阶段 · 快速回忆</p>
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
-        <p class="review-recall-copy">瞬间想起词义选“认识”<br>思考后想起选“模糊”，完全想不起选“不认识”</p>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button></div>
+        <p class="review-recall-copy">瞬间想起词义，选“认识”<br>思考后想起词义，选“模糊”</p>
         <div class="review-recall-actions">
-          <button type="button" data-review-result="known">认识<small>立即想起</small><i></i></button>
-          <button type="button" data-review-result="fuzzy">模糊<small>思考后想起</small><i></i></button>
-          <button type="button" data-review-result="forgot">不认识<small>留在第一阶段</small><i></i></button>
+          <button type="button" data-review-result="known">认识<i></i></button>
+          <button type="button" data-review-result="fuzzy">模糊<i></i></button>
+          <button type="button" data-review-result="forgot">不认识<i></i></button>
         </div>
       </div>`;
     refs["quiz-body"].querySelector("[data-quiz-speak]")?.addEventListener("click", (event) => {
@@ -2371,9 +2374,8 @@
     state.active.currentOptions = options.map((option) => option.id);
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
-        <p class="review-stage-label">第 2 阶段 · 中文选释义</p>
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button><span>短语读音</span></div>
+        <div class="quiz-phonetic"><button type="button" data-quiz-speak data-speech-key="phrase:${card.id}" aria-label="播放短语">美 ♪</button></div>
         <div class="meaning-options">
           ${options.map((option) => `
             <button class="meaning-option" type="button" data-review-option-id="${option.id}">
@@ -2405,9 +2407,7 @@
     const options = optionIds.map((id) => cardMap.get(id)).filter(Boolean);
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage">
-        <p class="review-stage-label">第 2 阶段 · 中文选释义</p>
         <h1 class="quiz-word">${esc(card.phrase)}</h1>
-        <p class="quiz-prompt">正确释义已标出。</p>
         <div class="meaning-options">
           ${options.map((option) => {
             const classes = option.id === card.id ? "correct" : option.id === selectedId ? "wrong" : "dim";
@@ -2488,23 +2488,18 @@
       .filter(Boolean);
     refs["quiz-body"].innerHTML = `
       <div class="quiz-stage review-chinese-stage review-chinese-minimal">
-        <p class="review-stage-label">第 4 阶段 · 看中文回忆</p>
-        <div class="review-chinese-space" aria-hidden="true">
-          <span></span><span></span>
-        </div>
         <p class="review-chinese-word">
           <small>phr.</small>
           ${meaningParts.map((part) => `<span>${esc(part)}</span>`).join("")}
         </p>
-        <p class="review-recall-copy">看到中文释义后，瞬间想起英文短语选“认识”<br>模糊或不认识也会完成本阶段并进入拼写</p>
-        <div class="review-recall-actions">
-          <button type="button" data-review-result="known">认识<small>马上想起</small><i></i></button>
-          <button type="button" data-review-result="fuzzy">模糊<small>不太确定</small><i></i></button>
-          <button type="button" data-review-result="forgot">不认识<small>没有想起</small><i></i></button>
+        <p class="review-recall-copy">瞬间想起英文短语，选“认识”<br>仍然想不起，选“不认识”</p>
+        <div class="review-recall-actions review-recall-actions-two">
+          <button type="button" data-review-result="known">认识<i></i></button>
+          <button type="button" data-review-result="forgot">不认识<i></i></button>
         </div>
       </div>`;
     refs["quiz-body"].querySelectorAll("[data-review-result]").forEach((button) => {
-      button.addEventListener("click", () => applyReviewStage(card, 4, button.dataset.reviewResult));
+      button.addEventListener("click", () => applyReviewStage(card, 3, button.dataset.reviewResult));
     });
   }
 
@@ -2521,21 +2516,32 @@
     record.lastSeen = Date.now();
     active.reviewResults = active.reviewResults || {};
     active.reviewOrigins = active.reviewOrigins || {};
+    active.reviewStage1Attempts = active.reviewStage1Attempts || {};
     let quality = active.reviewResults[card.id] ?? 5;
 
     if (mistake) {
       record.wrong += 1;
       active.sessionMistakes[card.id] = (active.sessionMistakes[card.id] || 0) + 1;
     }
+
+    let stage1Attempt = Number(active.reviewStage1Attempts[card.id]) || 0;
     if (stage === 1) {
-      active.reviewOrigins[card.id] = result;
-      quality = result === "known" ? 5 : result === "fuzzy" ? 3 : 1;
-    } else if (stage === 3 && known) {
-      quality = Math.max(quality, 4);
-    } else if (stage === 4) {
-      if (known) quality = Math.max(quality, 4);
-      else if (result === "fuzzy") quality = Math.min(quality, 2);
-      else quality = Math.min(quality, 1);
+      stage1Attempt += 1;
+      active.reviewStage1Attempts[card.id] = stage1Attempt;
+      if (stage1Attempt === 1) {
+        active.reviewOrigins[card.id] = result;
+        quality = result === "known" ? 5 : result === "fuzzy" ? 3 : 1;
+      } else if (known) {
+        quality = Math.max(quality, 4);
+      } else {
+        quality = Math.max(0, quality - 1);
+      }
+    } else if (stage === 3) {
+      if (known) {
+        quality = Math.max(quality, active.reviewOrigins[card.id] === "forgot" ? 3 : 4);
+      } else {
+        quality = Math.min(quality, 1);
+      }
     } else if (mistake) {
       quality = Math.max(0, quality - 1);
     }
@@ -2545,12 +2551,19 @@
     active.currentOptions = null;
 
     if (stage === 1) {
-      if (known) {
-        if (!active.completedStageIds.includes(card.id)) active.completedStageIds.push(card.id);
+      if (stage1Attempt === 1) {
+        if (known) {
+          if (!active.completedStageIds.includes(card.id)) active.completedStageIds.push(card.id);
+        } else {
+          insertEventWithGap({
+            cardId: card.id,
+            stage: result === "fuzzy" ? 1 : 2
+          });
+        }
       } else {
         insertEventWithGap({
           cardId: card.id,
-          stage: result === "fuzzy" ? 2 : 1
+          stage: known ? 3 : 2
         });
       }
     } else if (stage === 2) {
@@ -2559,14 +2572,15 @@
         stage: result === true ? 3 : 2
       });
     } else if (stage === 3) {
-      insertEventWithGap({
-        cardId: card.id,
-        stage: known ? 4 : 3
-      });
-    } else if (stage === 4) {
-      if (!active.completedStageIds.includes(card.id)) {
-        active.completedStageIds.push(card.id);
+      if (known) {
+        if (!active.completedStageIds.includes(card.id)) {
+          active.completedStageIds.push(card.id);
+        }
+      } else {
+        insertEventWithGap({ cardId: card.id, stage: 2 });
       }
+    }
+    if (active.completedStageIds.includes(card.id)) {
       active.reviewSpellingIds = active.reviewSpellingIds || [];
       if (!active.reviewSpellingIds.includes(card.id)) {
         active.reviewSpellingIds.push(card.id);
@@ -2995,9 +3009,7 @@
   function beginSpelling() {
     const active = state.active;
     if (!active) return;
-    const spellingIds = active.type === "review"
-      ? (active.reviewSpellingIds || [])
-      : active.totalCards;
+    const spellingIds = active.totalCards;
     if (!spellingIds.length) {
       completeSession();
       return;
