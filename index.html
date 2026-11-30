@@ -293,15 +293,17 @@
         <button class="plain-icon-button light" type="button" id="spelling-close" aria-label="退出">×</button>
       </header>
       <div class="spelling-stage">
-        <p class="spelling-mode-label" id="spelling-round-label">第一轮 · 写完后点击勾或按回车确认</p>
-        <div class="spelling-input-wrap">
-          <input id="spelling-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="输入英文短语">
-          <div class="spelling-attempt" id="spelling-attempt" aria-live="polite"></div>
-          <span class="input-caret" aria-hidden="true"></span>
-        </div>
-        <p class="spelling-meaning" id="spelling-meaning"></p>
-        <div class="spelling-feedback is-hidden" id="spelling-feedback">
-          <p class="correct-phrase" id="correct-phrase"></p>
+        <div class="spelling-card" id="spelling-card">
+          <p class="spelling-mode-label" id="spelling-round-label">第一轮 · 写完后点击勾或按回车确认</p>
+          <div class="spelling-input-wrap">
+            <input id="spelling-input" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="输入英文短语">
+            <div class="spelling-attempt" id="spelling-attempt" aria-live="polite"></div>
+            <span class="input-caret" aria-hidden="true"></span>
+          </div>
+          <p class="spelling-meaning" id="spelling-meaning"></p>
+          <div class="spelling-feedback is-hidden" id="spelling-feedback">
+            <p class="correct-phrase" id="correct-phrase"></p>
+          </div>
         </div>
       </div>
       <div class="spelling-actions">

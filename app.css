@@ -1513,7 +1513,7 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   gap: 16px 28px;
   margin: clamp(76px, 16vh, 150px) 0 0;
   color: #f2f3f2;
-  font-size: clamp(1.65rem, 7.2vw, 2.8rem);
+  font-size: clamp(1.3rem, 5.4vw, 2rem);
   font-weight: 520;
   line-height: 1.42;
 }
@@ -2023,6 +2023,24 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   flex-direction: column;
   margin: 0 auto;
   padding-top: 74px;
+  overflow: hidden;
+}
+
+.spelling-card {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.spelling-card.enter-from-right {
+  animation: spelling-card-in 260ms cubic-bezier(.2,.78,.18,1) both;
+}
+
+@keyframes spelling-card-in {
+  from { transform: translate3d(58px, 0, 0); }
+  to { transform: translate3d(0, 0, 0); }
 }
 
 .spelling-mode-label {

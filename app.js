@@ -2628,8 +2628,28 @@
         active.reviewSpellingIds.push(card.id);
       }
     }
+    showReviewDetail(card);
+  }
+
+  function showReviewDetail(card) {
+    const active = state.active;
+    if (!active) return;
+    active.phase = "detail";
+    active.detailCardId = card.id;
+    active.detailHistory = Array.isArray(active.detailHistory)
+      ? active.detailHistory
+      : [];
+    if (active.detailHistory[active.detailHistory.length - 1] !== card.id) {
+      active.detailHistory.push(card.id);
+    }
+    detailState = {
+      cardId: card.id,
+      mode: "session",
+      returnScreen: "quiz-screen"
+    };
     saveState();
-    nextQuizEvent();
+    renderDetail();
+    navigate("detail-screen", false);
   }
 
   function renderStage1(card) {
@@ -3070,7 +3090,7 @@
     startSpellingRound();
   }
 
-  function startSpellingRound() {
+  function startSpellingRound(animateFromRight = false) {
     const active = state.active;
     if (!active?.spelling) return;
     const sp = active.spelling;
@@ -3086,10 +3106,10 @@
     sp.round = Math.max(1, sp.round || 1);
     saveState();
     navigate("spelling-screen");
-    renderSpelling();
+    renderSpelling(animateFromRight);
   }
 
-  function renderSpelling() {
+  function renderSpelling(animateFromRight = false) {
     const active = state.active;
     const sp = active?.spelling;
     if (!sp?.currentId) return;
@@ -3117,6 +3137,13 @@
       if (sp.mistake && index === sp.index) dot.className = "current";
       refs["spelling-dots"].append(dot);
     });
+    if (animateFromRight) {
+      const card = refs["spelling-card"];
+      card.classList.remove("enter-from-right");
+      void card.offsetWidth;
+      card.classList.add("enter-from-right");
+      setTimeout(() => card.classList.remove("enter-from-right"), 280);
+    }
     setTimeout(() => refs["spelling-input"].focus(), 80);
   }
 
@@ -3246,7 +3273,7 @@
     if (sp.index >= sp.roundIds.length) {
       if (sp.pending.length) {
         sp.round += 1;
-        startSpellingRound();
+        startSpellingRound(true);
         showToast("首拼正确的短语已退出，其余进入下一轮");
       } else {
         completeSession();
@@ -3255,7 +3282,7 @@
     }
     sp.currentId = sp.roundIds[sp.index];
     saveState();
-    renderSpelling();
+    renderSpelling(true);
   }
 
   function completeSession() {
