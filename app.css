@@ -2661,14 +2661,6 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   padding: 8px 32px 18px;
 }
 
-.example-sheet footer > span {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  color: #9ba5ae;
-  font-size: .64rem;
-}
-
 .example-sheet footer div {
   display: grid;
   width: 100%;

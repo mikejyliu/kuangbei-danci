@@ -23,6 +23,88 @@
   const EBBINGHAUS_TARGET_RETENTION = 0.9;
   const MAX_CUSTOM_BACKGROUNDS = 20;
   const MAX_BACKGROUND_BYTES = 12 * 1024 * 1024;
+  const CURATED_FALLBACK_EXAMPLES = Object.freeze({
+    "consist in": [
+      { sentence: "Many people believe that happiness can consist in simple acts of kindness.", translation: "很多人认为，幸福可以存在于简单的善举之中。" },
+      { sentence: "For this community, real progress will consist in creating opportunities for everyone.", translation: "对这个社区而言，真正的进步将在于为每个人创造机会。" },
+      { sentence: "True freedom should consist in the ability to make responsible choices.", translation: "真正的自由应当在于有能力作出负责任的选择。" }
+    ],
+    "strike a balance between": [
+      { sentence: "Parents often need to strike a balance between discipline and warmth.", translation: "父母常常需要在严格与温和之间取得平衡。" },
+      { sentence: "The new schedule helps employees strike a balance between work and rest.", translation: "新的作息安排帮助员工在工作和休息之间取得平衡。" },
+      { sentence: "We must strike a balance between protecting nature and supporting local businesses.", translation: "我们必须在保护自然与支持本地企业之间取得平衡。" }
+    ],
+    "pentatonic scale": [
+      { sentence: "The song uses a pentatonic scale that gives it a calm folk melody.", translation: "这首歌曲采用五声音阶，因而具有平静的民谣旋律。" },
+      { sentence: "She played the tune on a pentatonic scale during music class.", translation: "她在音乐课上用五声音阶演奏了这首曲子。" },
+      { sentence: "Many traditional Asian songs are built on a pentatonic scale.", translation: "许多亚洲传统歌曲都以五声音阶为基础。" }
+    ],
+    "motor control": [
+      { sentence: "Regular exercise can improve motor control and physical coordination.", translation: "规律运动会改善运动控制和身体协调能力。" },
+      { sentence: "The accident affected his motor control, so he needed physical therapy.", translation: "事故影响了他的运动控制能力，因此他需要接受物理治疗。" },
+      { sentence: "Good motor control helps dancers move with precision and confidence.", translation: "良好的运动控制帮助舞者精准而自信地移动。" }
+    ],
+    "across the board": [
+      { sentence: "The company raised salaries across the board after a successful year.", translation: "公司在成功的一年之后全面提高了薪资。" },
+      { sentence: "The new safety rules will apply across the board.", translation: "新的安全规则将全面适用。" },
+      { sentence: "Test scores improved across the board this semester.", translation: "本学期各项考试成绩都有所提高。" }
+    ],
+    "serve to do sth": [
+      { sentence: "These examples serve to explain how the phrase is used.", translation: "这些例句用于说明这个短语的用法。" },
+      { sentence: "The new signs serve to remind visitors to keep the park clean.", translation: "新标牌用于提醒游客保持公园清洁。" },
+      { sentence: "A brief summary can serve to clarify the main idea.", translation: "简短的总结可以帮助阐明主要观点。" }
+    ],
+    "make use of": [
+      { sentence: "We should make use of every opportunity to practice speaking.", translation: "我们应当利用每一次练习口语的机会。" },
+      { sentence: "The school makes use of the old library as a study center.", translation: "学校把旧图书馆用作学习中心。" },
+      { sentence: "She made use of the quiet morning to finish her work.", translation: "她利用安静的早晨完成了工作。" }
+    ],
+    "entertain guests": [
+      { sentence: "They cleaned the living room before they entertained guests.", translation: "他们在招待客人前打扫了客厅。" },
+      { sentence: "The restaurant can entertain guests in a private dining room.", translation: "这家餐厅可以在私人餐厅里招待客人。" },
+      { sentence: "She enjoys cooking and entertaining guests on weekends.", translation: "她喜欢在周末做饭和招待客人。" }
+    ],
+    "a rich array of": [
+      { sentence: "The market offers a rich array of fresh fruit and vegetables.", translation: "市场提供丰富多样的新鲜水果和蔬菜。" },
+      { sentence: "The museum displays a rich array of paintings from different periods.", translation: "博物馆展出各个时期的丰富画作。" },
+      { sentence: "Her speech presented a rich array of ideas and practical solutions.", translation: "她的演讲提出了一系列丰富的想法和可行方案。" }
+    ],
+    "main entrance": [
+      { sentence: "We agreed to meet outside the main entrance at noon.", translation: "我们约定中午在主入口外见面。" },
+      { sentence: "The main entrance was closed, so visitors used the side door.", translation: "正门关闭了，所以访客走了侧门。" },
+      { sentence: "A long stone path leads to the main entrance.", translation: "一条长长的石板路通向大门。" }
+    ],
+    "be seated": [
+      { sentence: "Please be seated while the speaker prepares to begin.", translation: "演讲者准备开始时，请大家就座。" },
+      { sentence: "The guests were seated around a large wooden table.", translation: "客人们围坐在一张大木桌旁。" },
+      { sentence: "Once everyone was seated, the meeting started.", translation: "所有人都坐下后，会议开始了。" }
+    ],
+    "serve sth onto": [
+      { sentence: "She served the soup onto four warm plates.", translation: "她把汤盛到四个温热的盘子里。" },
+      { sentence: "The waiter carefully served the vegetables onto each guest's plate.", translation: "服务员小心地把蔬菜盛到每位客人的盘子里。" },
+      { sentence: "He served the rice onto a large shared dish.", translation: "他把米饭盛到一个大盘子里供大家分享。" }
+    ],
+    "interpersonal interaction": [
+      { sentence: "Clear communication is essential for healthy interpersonal interaction.", translation: "清晰沟通对健康的人际交往至关重要。" },
+      { sentence: "The workshop used role-play to improve interpersonal interaction.", translation: "工作坊通过角色扮演来改善人际互动。" },
+      { sentence: "Remote work can reduce opportunities for spontaneous interpersonal interaction.", translation: "远程工作可能减少自发的人际交往机会。" }
+    ],
+    "pick himself up": [
+      { sentence: "After the fall, he slowly picked himself up and continued walking.", translation: "摔倒后，他慢慢站起身来继续走。" },
+      { sentence: "He picked himself up after the setback and tried again.", translation: "经历挫折后，他重新振作并再次尝试。" },
+      { sentence: "She encouraged him to pick himself up and focus on the next goal.", translation: "她鼓励他振作起来，专注于下一个目标。" }
+    ],
+    "in charge of": [
+      { sentence: "The senior nurse is in charge of the night shift.", translation: "资深护士负责夜班。" },
+      { sentence: "He was put in charge of planning the company's annual event.", translation: "他被安排负责策划公司的年度活动。" },
+      { sentence: "The teacher in charge of the trip checked every student's name.", translation: "负责这次旅行的老师核对了每名学生的名字。" }
+    ],
+    "in the charge of": [
+      { sentence: "The museum is in the charge of an experienced curator.", translation: "博物馆由一位经验丰富的馆长负责。" },
+      { sentence: "The funds will remain in the charge of the finance committee.", translation: "这些资金将继续由财务委员会管理。" },
+      { sentence: "The children were left in the charge of a trusted relative.", translation: "孩子们被交给一位可信的亲属照看。" }
+    ]
+  });
   let deletedCardIds = loadDeletedCardIds();
   let customCards = loadCustomCards();
   let cards = getVisibleCards();
@@ -194,12 +276,26 @@
 
   function getCardExamples(card) {
     const examples = [];
-    if (card.sentence) {
-      examples.push({
-        sentence: String(card.sentence).trim(),
-        translation: String(card.translation || "例句翻译待补充。").trim(),
-        target: String(card.target || card.phrase || "").trim()
+    const needsCompletion = phraseRequiresCompletion(card.phrase);
+    const hasCuratedExamples = Boolean(CURATED_FALLBACK_EXAMPLES[normalizePhraseKey(card.phrase)]);
+    if (needsCompletion && hasCuratedExamples) {
+      buildFallbackExamples(card.phrase, card.meaning).forEach((example) => {
+        examples.push({
+          sentence: example.sentence,
+          translation: example.translation,
+          target: String(card.target || card.phrase || "").trim()
+        });
       });
+    }
+    if (card.sentence) {
+      const sentence = String(card.sentence).trim();
+      if (!needsCompletion || isCompleteExampleForPhrase(sentence, card.phrase)) {
+        examples.push({
+          sentence,
+          translation: String(card.translation || "例句翻译待补充。").trim(),
+          target: String(card.target || card.phrase || "").trim()
+        });
+      }
     }
     const extras = Array.isArray(card.examples)
       ? card.examples
@@ -209,13 +305,34 @@
     extras.forEach((example) => {
       const sentence = String(example?.sentence || "").trim();
       if (!sentence) return;
+      if (needsCompletion && !isCompleteExampleForPhrase(sentence, card.phrase)) return;
       examples.push({
         sentence,
         translation: String(example.translation || "例句翻译待补充。").trim(),
         target: String(example.target || card.target || card.phrase || "").trim()
       });
     });
-    return arrangeExamplesByMeaning(examples, card.meaning);
+    const uniqueExamples = [];
+    const seenSentences = new Set();
+    examples.forEach((example) => {
+      const key = example.sentence.toLowerCase();
+      if (seenSentences.has(key)) return;
+      seenSentences.add(key);
+      uniqueExamples.push(example);
+    });
+    if (needsCompletion && !hasCuratedExamples && uniqueExamples.length < 3) {
+      buildFallbackExamples(card.phrase, card.meaning).forEach((example) => {
+        const key = example.sentence.toLowerCase();
+        if (seenSentences.has(key)) return;
+        seenSentences.add(key);
+        uniqueExamples.push({
+          sentence: example.sentence,
+          translation: example.translation,
+          target: String(card.target || card.phrase || "").trim()
+        });
+      });
+    }
+    return arrangeExamplesByMeaning(uniqueExamples, card.meaning);
   }
 
   function getMeaningSenses(meaning) {
@@ -1830,41 +1947,150 @@
     return String(value || "").replace(/\s+/g, " ").trim();
   }
 
-  function buildFallbackExamples(phrase) {
+  function normalizePhraseKey(phrase) {
+    return String(phrase || "")
+      .replace(/…/g, "...")
+      .replace(/\s+/g, " ")
+      .replace(/\s*\.{3,}\s*$/, "")
+      .trim()
+      .toLowerCase();
+  }
+
+  function phraseRequiresCompletion(phrase) {
+    const normalized = String(phrase || "")
+      .replace(/…/g, "...")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/[!?]+$/, "");
+    return /(?:\.{2,}|\b(?:sb|sth|somebody|something))\s*$/i.test(normalized)
+      || /\b(?:of|between|with|for|about|onto|into|to|from|at|on|in)\s*$/i.test(normalized);
+  }
+
+  function phraseComparisonStems(phrase) {
+    const normalized = String(phrase || "")
+      .replace(/…/g, "...")
+      .replace(/\s+/g, " ")
+      .replace(/[.!?]+$/, "")
+      .trim();
+    const stems = [
+      normalized,
+      normalized.replace(/\bsb\b/gi, "someone"),
+      normalized.replace(/\bsth\b/gi, "something"),
+      normalized.replace(/\bsb\b/gi, "someone").replace(/\bsth\b/gi, "something")
+    ].map((value) => value
+      .replace(/\.{3,}/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase());
+    return [...new Set(stems.filter(Boolean))];
+  }
+
+  function isCompleteExampleForPhrase(sentence, phrase) {
+    if (!phraseRequiresCompletion(phrase)) return true;
+    const normalizedSentence = normalizeExampleSentence(sentence).toLowerCase();
+    for (const stem of phraseComparisonStems(phrase)) {
+      const index = normalizedSentence.indexOf(stem);
+      if (index < 0) continue;
+      const followingText = normalizedSentence.slice(index + stem.length).trim();
+      if (!followingText || /^[,.;:!?]/.test(followingText)) return false;
+    }
+    return true;
+  }
+
+  function buildFallbackExamples(phrase, meaning = "") {
+    const phraseKey = normalizePhraseKey(phrase);
+    const curated = CURATED_FALLBACK_EXAMPLES[phraseKey];
+    if (curated) return curated.map((example) => ({ ...example }));
+
     const usablePhrase = phrase
       .replace(/\bsb\b/gi, "someone")
       .replace(/\bsth\b/gi, "something")
       .replace(/…/g, "...")
       .replace(/[.!?]+$/, "")
       .trim();
+    const meaningText = String(meaning || "").trim();
+    const meaningNote = meaningText ? `，表示“${meaningText}”` : "";
+    if (phraseRequiresCompletion(phrase)) {
+      return [
+        {
+          sentence: `The teacher asked the class to use “${usablePhrase}” with a clear object in a complete sentence.`,
+          translation: `老师让全班在完整句子中给“${usablePhrase}”补上明确宾语。`
+        },
+        {
+          sentence: `She wrote “${usablePhrase}” on the board and then completed the phrase with a concrete noun.`,
+          translation: `她把“${usablePhrase}”写在黑板上，然后用一个具体名词补全了这个短语。`
+        },
+        {
+          sentence: `The class discussed how to complete “${usablePhrase}” naturally${meaningNote}.`,
+          translation: `全班讨论了如何自然地补全“${usablePhrase}”。`
+        }
+      ];
+    }
+
     const nounLike = /^(the|a|an)\s+/i.test(usablePhrase)
-      || /(?:effect|prosperity|spring|night|forest|class|engine|seater|conscience|body|taste|balance|term)$/i.test(usablePhrase);
-    const verbLike = /^(be|have|do|get|go|come|take|make|stop|save|sniff|squeeze|while|attribute|refrain|mark|count|draw|strike|interfere|set|settle|spit)\b/i.test(usablePhrase);
+      || /(?:effect|prosperity|spring|night|forest|class|engine|seater|conscience|body|taste|balance|term|entrance|interaction|control|scale|array)$/i.test(usablePhrase);
+    const verbLike = /^(be|have|do|get|go|come|take|make|stop|save|sniff|squeeze|while|attribute|refrain|mark|count|draw|strike|interfere|set|settle|spit|serve|entertain|pick|consist)\b/i.test(usablePhrase);
     const noun = usablePhrase.replace(/^(the|a|an)\s+/i, "");
 
     const contextual = nounLike
       ? [
-        `Soft light filled the room, and the ${noun} suddenly felt like part of another world.`,
-        `While exploring the old town, she noticed the ${noun} in a completely new way.`,
-        `The memory of the ${noun} stayed with him long after the journey ended.`
+        {
+          sentence: `Soft light filled the room, and the ${noun} suddenly felt like part of another world.`,
+          translation: `柔和的光线照进房间，周围的“${meaningText || noun}”仿佛属于另一个世界。`
+        },
+        {
+          sentence: `While exploring the old town, she noticed the ${noun} in a completely new way.`,
+          translation: `探索老城时，她以全新的方式注意到了“${meaningText || noun}”。`
+        },
+        {
+          sentence: `The memory of the ${noun} stayed with him long after the journey ended.`,
+          translation: `旅程结束后，与“${meaningText || noun}”有关的记忆仍留在他心中。`
+        }
       ]
       : verbLike
         ? [
-          `During a busy afternoon, she found a natural way to ${usablePhrase}.`,
-          `The unexpected news made him want to ${usablePhrase} without hesitation.`,
-          `By the end of the journey, everyone had learned how to ${usablePhrase}.`
+          {
+            sentence: `During a busy afternoon, she found a natural way to ${usablePhrase}.`,
+            translation: `在一个忙碌的下午，她找到了自然的方式来“${meaningText || usablePhrase}”。`
+          },
+          {
+            sentence: `The unexpected news made him want to ${usablePhrase} without hesitation.`,
+            translation: `这个意外消息让他毫不犹豫地想要“${meaningText || usablePhrase}”。`
+          },
+          {
+            sentence: `By the end of the journey, everyone had learned how to ${usablePhrase}.`,
+            translation: `旅程结束时，每个人都学会了如何“${meaningText || usablePhrase}”。`
+          }
         ]
         : [
-          `The team kept moving ${usablePhrase}, even as the weather began to change.`,
-          `She spoke with quiet confidence ${usablePhrase}, and everyone listened.`,
-          `Looking back, he realized how much that decision mattered ${usablePhrase}.`
+          {
+            sentence: `The team kept moving ${usablePhrase}, even as the weather began to change.`,
+            translation: `即使天气开始变化，团队仍继续以“${meaningText || usablePhrase}”的方式前进。`
+          },
+          {
+            sentence: `She spoke with quiet confidence ${usablePhrase}, and everyone listened.`,
+            translation: `她以沉着的自信表达“${meaningText || usablePhrase}”，所有人都在认真聆听。`
+          },
+          {
+            sentence: `Looking back, he realized how much that decision mattered ${usablePhrase}.`,
+            translation: `回头看，他意识到那个决定在“${meaningText || usablePhrase}”方面有多么重要。`
+          }
         ];
 
     return [
       ...contextual,
-      `In the middle of a lively conversation, the phrase “${usablePhrase}” suddenly made perfect sense.`,
-      `The old story used “${usablePhrase}” in a way that brought the whole scene to life.`,
-      `She wrote “${usablePhrase}” in her notebook and explained why it fit that moment so well.`
+      {
+        sentence: `In the middle of a lively conversation, the phrase “${usablePhrase}” suddenly made perfect sense.`,
+        translation: `在一场热烈的谈话中，“${usablePhrase}”这个短语突然变得非常贴切。`
+      },
+      {
+        sentence: `The old story used “${usablePhrase}” in a way that brought the whole scene to life.`,
+        translation: `这个古老的故事用“${usablePhrase}”让整个场景变得生动起来。`
+      },
+      {
+        sentence: `She wrote “${usablePhrase}” in her notebook and explained why it fit that moment so well.`,
+        translation: `她把“${usablePhrase}”写在笔记本里，并解释了它为什么如此适合那个情境。`
+      }
     ];
   }
 
@@ -1878,6 +2104,8 @@
         `Its Chinese meaning is "${meaning}".`,
         "Use three different everyday situations.",
         "If the Chinese meaning contains multiple senses separated by semicolons, cover as many different senses as possible.",
+        "Treat sb, sth, someone, something and a trailing ellipsis (...) as placeholders that must be replaced by concrete words in a complete grammatical sentence.",
+        "Never end a sentence with an incomplete preposition such as of, between, onto, with or to, and verify that every sentence has a clear subject and a complete object or complement.",
         "Keep each sentence between 8 and 20 words.",
         'Return only valid JSON in this format: {"examples":[{"sentence":"English sentence","translation":"中文翻译"}]}'
       ].join(" ");
@@ -1898,7 +2126,9 @@
           sentence: normalizeExampleSentence(example?.sentence),
           translation: normalizeExampleSentence(example?.translation)
         }))
-        .filter((example) => example.sentence.length >= 12)
+        .filter((example) => example.sentence.length >= 12
+          && example.translation
+          && isCompleteExampleForPhrase(example.sentence, phrase))
         .slice(0, exampleCount);
     } finally {
       clearTimeout(timeout);
@@ -1919,23 +2149,32 @@
       });
     };
 
-    if (seedSentence) addExample(seedSentence);
-    let generated = exampleGenerationCache.get(cacheKey);
-    if (!generated) {
-      if (Date.now() >= exampleServiceCooldownUntil) {
-        try {
-          generated = await requestGeneratedExamples(phrase, meaning);
-        } catch (_) {
-          exampleServiceCooldownUntil = Date.now() + 45_000;
+    const fallbackExamples = buildFallbackExamples(phrase, meaning);
+    const hasCuratedExamples = Boolean(CURATED_FALLBACK_EXAMPLES[normalizePhraseKey(phrase)]);
+    if (seedSentence && isCompleteExampleForPhrase(seedSentence, phrase)) addExample(seedSentence);
+    if (hasCuratedExamples) {
+      fallbackExamples.forEach((example) => addExample(example.sentence, example.translation));
+    }
+    if (examples.length < targetCount) {
+      let generated = exampleGenerationCache.get(cacheKey);
+      if (!generated) {
+        if (Date.now() >= exampleServiceCooldownUntil) {
+          try {
+            generated = await requestGeneratedExamples(phrase, meaning);
+          } catch (_) {
+            exampleServiceCooldownUntil = Date.now() + 45_000;
+            generated = [];
+          }
+        } else {
           generated = [];
         }
-      } else {
-        generated = [];
+        if (generated.length) exampleGenerationCache.set(cacheKey, generated);
       }
-      if (generated.length) exampleGenerationCache.set(cacheKey, generated);
+      generated.forEach((example) => addExample(example.sentence, example.translation));
     }
-    generated.forEach((example) => addExample(example.sentence, example.translation));
-    buildFallbackExamples(phrase).forEach((sentence) => addExample(sentence));
+    if (!hasCuratedExamples) {
+      fallbackExamples.forEach((example) => addExample(example.sentence, example.translation));
+    }
     return examples.slice(0, targetCount);
   }
 
@@ -3475,7 +3714,6 @@
     refs["example-sentence"].innerHTML = highlightText(example.sentence, example.target);
     refs["example-translation"].textContent = example.translation;
     refs["example-dots"].innerHTML = examples.map((_, dotIndex) => `<span class="${dotIndex === safeIndex ? "active" : ""}"></span>`).join("");
-    refs["example-index"].textContent = `${safeIndex + 1}/${examples.length}`;
     const speechKey = `example-modal:${card.id}:${safeIndex}`;
     refs["example-sentence"].dataset.speechKey = speechKey;
     refs["example-sentence"].dataset.defaultSpeechLabel = "播放例句";
