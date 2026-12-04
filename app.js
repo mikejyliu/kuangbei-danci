@@ -95,16 +95,39 @@
       { sentence: "She encouraged him to pick himself up and focus on the next goal.", translation: "她鼓励他振作起来，专注于下一个目标。" }
     ],
     "in charge of": [
-      { sentence: "The senior nurse is in charge of the night shift.", translation: "资深护士负责夜班。" },
-      { sentence: "He was put in charge of planning the company's annual event.", translation: "他被安排负责策划公司的年度活动。" },
-      { sentence: "The teacher in charge of the trip checked every student's name.", translation: "负责这次旅行的老师核对了每名学生的名字。" }
+      { sentence: "The senior nurse is in charge of the night shift.", translation: "资深护士负责夜班。", senseIndex: 0 },
+      { sentence: "He was put in charge of planning the company's annual event.", translation: "他被安排负责策划公司的年度活动。", senseIndex: 0 },
+      { sentence: "The teacher in charge of the trip checked every student's name.", translation: "负责这次旅行的老师核对了每名学生的名字。", senseIndex: 1 }
     ],
     "in the charge of": [
-      { sentence: "The museum is in the charge of an experienced curator.", translation: "博物馆由一位经验丰富的馆长负责。" },
-      { sentence: "The funds will remain in the charge of the finance committee.", translation: "这些资金将继续由财务委员会管理。" },
-      { sentence: "The children were left in the charge of a trusted relative.", translation: "孩子们被交给一位可信的亲属照看。" }
+      { sentence: "The museum is in the charge of an experienced curator.", translation: "博物馆由一位经验丰富的馆长负责。", senseIndex: 0 },
+      { sentence: "The funds will remain in the charge of the finance committee.", translation: "这些资金将继续由财务委员会管理。", senseIndex: 0 },
+      { sentence: "The children were left in the charge of a trusted relative.", translation: "孩子们被交给一位可信的亲属照看。", senseIndex: 1 }
     ]
   });
+  const INCOMPLETE_PHRASE_KEYS = new Set([
+    "consist in",
+    "strike a balance between",
+    "make use of",
+    "a rich array of",
+    "serve sth onto",
+    "in charge of",
+    "in the charge of"
+  ]);
+  const SENSE_SYNONYM_GROUPS = [
+    ["后来", "之后", "以后", "随后"],
+    ["在于", "存在于"],
+    ["努力", "尝试"],
+    ["掌管", "负责", "管理", "照看"],
+    ["卓越", "杰出", "优秀"],
+    ["精致", "精美"],
+    ["礼貌", "谦恭"],
+    ["娱乐", "消遣"],
+    ["曲子", "曲调"],
+    ["特征", "特质", "素质"],
+    ["媒介", "手段"],
+    ["重复", "重复性"]
+  ];
   let deletedCardIds = loadDeletedCardIds();
   let customCards = loadCustomCards();
   let cards = getVisibleCards();
@@ -335,50 +358,112 @@
     return arrangeExamplesByMeaning(uniqueExamples, card.meaning);
   }
 
+  function comparableSenseText(sense) {
+    return String(sense || "")
+      .toLowerCase()
+      .replace(/（[^）]*）/g, "")
+      .replace(/\([^)]*\)/g, "")
+      .replace(/\b(?:n|v|adj|adv|phr)\.?/g, "")
+      .replace(/[^\u3400-\u9fff]/g, "");
+  }
+
+  function sensesAreNearSynonyms(first, second) {
+    const firstText = comparableSenseText(first);
+    const secondText = comparableSenseText(second);
+    if (!firstText || !secondText) return false;
+    if (firstText === secondText || firstText.includes(secondText) || secondText.includes(firstText)) {
+      return true;
+    }
+    return SENSE_SYNONYM_GROUPS.some((group) => (
+      group.some((term) => firstText.includes(term))
+      && group.some((term) => secondText.includes(term))
+    ));
+  }
+
+  function mergeNearbySenses(senses) {
+    const groups = [];
+    senses.forEach((sense) => {
+      const matchingGroup = groups.find((group) => (
+        group.some((existing) => sensesAreNearSynonyms(existing, sense))
+      ));
+      if (matchingGroup) matchingGroup.push(sense);
+      else groups.push([sense]);
+    });
+    return groups.map((group) => {
+      const seen = new Set();
+      return group.filter((sense) => {
+        const key = comparableSenseText(sense) || sense;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).join("；");
+    });
+  }
+
   function getMeaningSenses(meaning) {
     const senses = String(meaning || "")
       .split(/[；;]+/)
       .map((sense) => sense.trim())
       .filter(Boolean);
-    return senses.length ? senses : [String(meaning || "").trim()].filter(Boolean);
+    const merged = mergeNearbySenses(senses);
+    return merged.length ? merged : [String(meaning || "").trim()].filter(Boolean);
   }
 
   function arrangeExamplesByMeaning(examples, meaning) {
     const senses = getMeaningSenses(meaning);
     if (senses.length < 2 || examples.length < 2) {
-      return examples.map((example) => ({ ...example, meaningSense: senses[0] || "" }));
+      return examples.map((example) => ({
+        ...example,
+        meaningSense: senses[0] || "",
+        meaningSenseIndex: 0
+      }));
     }
     const stopCharacters = new Set(Array.from("的了着过是对某事物做被在并或而"));
     const used = new Set();
     const arranged = [];
-    senses.forEach((sense) => {
+    senses.forEach((sense, senseIndex) => {
       const senseCharacters = new Set(
         Array.from(sense).filter((char) => /[\u3400-\u9fff]/.test(char) && !stopCharacters.has(char))
       );
-      let bestIndex = -1;
-      let bestScore = -1;
-      examples.forEach((example, index) => {
-        if (used.has(index)) return;
-        const translationCharacters = new Set(Array.from(example.translation || ""));
-        let score = 0;
-        senseCharacters.forEach((char) => {
-          if (translationCharacters.has(char)) score += 1;
+      let bestIndex = examples.findIndex((example, index) => (
+        !used.has(index)
+        && Number.isInteger(Number(example.senseIndex))
+        && Number(example.senseIndex) === senseIndex
+      ));
+      let bestScore = bestIndex >= 0 ? 1 : -1;
+      if (bestIndex < 0) {
+        examples.forEach((example, index) => {
+          if (used.has(index)) return;
+          const translationCharacters = new Set(Array.from(example.translation || ""));
+          let score = 0;
+          senseCharacters.forEach((char) => {
+            if (translationCharacters.has(char)) score += 1;
+          });
+          const normalizedScore = score / Math.max(1, senseCharacters.size);
+          if (normalizedScore > bestScore) {
+            bestScore = normalizedScore;
+            bestIndex = index;
+          }
         });
-        const normalizedScore = score / Math.max(1, senseCharacters.size);
-        if (normalizedScore > bestScore) {
-          bestScore = normalizedScore;
-          bestIndex = index;
-        }
-      });
+      }
       if (bestIndex < 0) return;
       used.add(bestIndex);
-      arranged.push({ ...examples[bestIndex], meaningSense: sense });
+      arranged.push({
+        ...examples[bestIndex],
+        meaningSense: sense,
+        meaningSenseIndex: senseIndex
+      });
     });
     examples.forEach((example, index) => {
       if (!used.has(index)) {
+        const explicitSenseIndex = Number(example.senseIndex);
+        const fallbackSenseIndex = Number.isInteger(explicitSenseIndex)
+          ? clamp(explicitSenseIndex, 0, senses.length - 1, 0)
+          : Math.min(index, senses.length - 1);
         arranged.push({
           ...example,
-          meaningSense: senses[Math.min(index, senses.length - 1)]
+          meaningSense: senses[fallbackSenseIndex],
+          meaningSenseIndex: fallbackSenseIndex
         });
       }
     });
@@ -1963,7 +2048,7 @@
       .trim()
       .replace(/[!?]+$/, "");
     return /(?:\.{2,}|\b(?:sb|sth|somebody|something))\s*$/i.test(normalized)
-      || /\b(?:of|between|with|for|about|onto|into|to|from|at|on|in)\s*$/i.test(normalized);
+      || INCOMPLETE_PHRASE_KEYS.has(normalizePhraseKey(phrase));
   }
 
   function phraseComparisonStems(phrase) {
@@ -2009,7 +2094,6 @@
       .replace(/[.!?]+$/, "")
       .trim();
     const meaningText = String(meaning || "").trim();
-    const meaningNote = meaningText ? `，表示“${meaningText}”` : "";
     if (phraseRequiresCompletion(phrase)) {
       return [
         {
@@ -2021,7 +2105,7 @@
           translation: `她把“${usablePhrase}”写在黑板上，然后用一个具体名词补全了这个短语。`
         },
         {
-          sentence: `The class discussed how to complete “${usablePhrase}” naturally${meaningNote}.`,
+          sentence: `The class discussed how to complete “${usablePhrase}” naturally in this situation.`,
           translation: `全班讨论了如何自然地补全“${usablePhrase}”。`
         }
       ];
@@ -3780,6 +3864,20 @@
     }).catch(() => {});
   }
 
+  function findExampleIndexForSense(card, senseIndex, currentIndex = -1) {
+    const examples = getCardExamples(card);
+    if (!examples.length) return 0;
+    const safeSenseIndex = clamp(Number(senseIndex), 0, Math.max(0, getMeaningSenses(card.meaning).length - 1), 0);
+    const matchingIndexes = examples
+      .map((example, index) => ({ example, index }))
+      .filter(({ example }) => example.meaningSenseIndex === safeSenseIndex)
+      .map(({ index }) => index);
+    if (matchingIndexes.length) {
+      return matchingIndexes.find((index) => index !== currentIndex) ?? matchingIndexes[0];
+    }
+    return clamp(safeSenseIndex, 0, examples.length - 1, 0);
+  }
+
   function shiftExampleDefinition(direction) {
     if (!exampleState) return;
     const senses = exampleState.definitionSenses || getMeaningSenses(exampleState.card.meaning);
@@ -3788,11 +3886,17 @@
       return;
     }
     const nextIndex = (exampleState.definitionIndex + direction + senses.length) % senses.length;
+    const nextExampleIndex = findExampleIndexForSense(
+      exampleState.card,
+      nextIndex,
+      exampleState.index
+    );
     runExampleSheetMotion(direction, () => {
       if (!exampleState) return;
       exampleState.definitionIndex = nextIndex;
       refs["example-source"].textContent = `释义 ${nextIndex + 1}/${senses.length} · ${exampleState.card.source}`;
       renderExampleDefinition(true);
+      renderExampleRow(exampleState.card, nextExampleIndex, false);
     }).catch(() => {});
   }
 
@@ -4711,6 +4815,7 @@
       saveState();
     }
     cacheRefs();
+    document.getElementById("example-index")?.remove();
     try {
       await loadCustomBackgrounds();
     } catch (_) {}

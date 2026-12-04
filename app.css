@@ -2661,6 +2661,10 @@ html[data-nav-effect="drop"]::view-transition-new(root) {
   padding: 8px 32px 18px;
 }
 
+.example-sheet footer > #example-index {
+  display: none !important;
+}
+
 .example-sheet footer div {
   display: grid;
   width: 100%;
